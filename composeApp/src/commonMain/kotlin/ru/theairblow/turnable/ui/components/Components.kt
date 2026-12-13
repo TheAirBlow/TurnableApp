@@ -4,9 +4,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,12 +29,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -51,6 +57,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -84,6 +91,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import org.jetbrains.compose.resources.stringResource
 import ru.theairblow.turnable.ui.theme.MonoFamily
 import ru.theairblow.turnable.ui.theme.TurnableTheme
@@ -95,6 +104,20 @@ import turnable.composeapp.generated.resources.*
 
 /** Shows a transient message (snackbar). Provided by the app root. */
 val LocalNotifier = staticCompositionLocalOf<(String) -> Unit> { {} }
+
+/** True while a snackbar toast is currently displayed at the app root. */
+val LocalSnackbarVisible = staticCompositionLocalOf { false }
+
+/** Smoothly lifts a floating action button above an active snackbar toast and lowers it when dismissed. */
+@Composable
+fun Modifier.avoidSnackbar(): Modifier {
+    val lift by animateDpAsState(
+        targetValue = if (LocalSnackbarVisible.current) 72.dp else 0.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "fabSnackbarLift",
+    )
+    return this.padding(bottom = lift)
+}
 
 /** Returns a function that copies text and confirms with a snackbar. */
 @Suppress("DEPRECATION")
@@ -173,11 +196,25 @@ fun PaneTopBar(
     busy: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    Column {
+    var showBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) {
+        if (busy) {
+            delay(200)
+            showBusy = true
+        } else {
+            showBusy = false
+        }
+    }
+    Box(Modifier.fillMaxWidth()) {
         TopAppBar(
             title = {
                 Column {
-                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        title,
+                        style = if (subtitle == null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     if (subtitle != null) Text(
                         subtitle, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -190,9 +227,7 @@ fun PaneTopBar(
             actions = actions,
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
         )
-        Box(Modifier.fillMaxWidth().padding(horizontal = 0.dp)) {
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
+        if (showBusy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.BottomCenter))
     }
 }
 
@@ -379,7 +414,7 @@ fun InfoRow(label: String, value: String, mono: Boolean = false, copyable: Boole
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 12.dp), maxLines = 1)
         Text(
             value, style = MaterialTheme.typography.bodyMedium, fontFamily = if (mono) MonoFamily else null,
-            modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f), maxLines = if (mono) 1 else 2, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End,
         )
         if (copyable) IconButton(onClick = { copy(value, label) }, Modifier.size(32.dp)) {
@@ -430,6 +465,46 @@ fun ConfirmDialog(
     )
 }
 
+/** Full-screen modal sheet with a top bar; used for forms and rich content instead of cramped dialogs. */
+@Composable
+fun FullScreenDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    busy: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Scaffold(
+                topBar = {
+                    PaneTopBar(
+                        title = title,
+                        onBack = { if (!busy) onDismiss() },
+                        busy = busy,
+                        actions = actions,
+                    )
+                },
+            ) { padding ->
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+                    Column(
+                        Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        content()
+                        Spacer(Modifier.height(24.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ─── Form fields ──────────────────────────────────────────────────────────────
 
 @Composable
@@ -443,6 +518,7 @@ fun TextInput(
     minLines: Int = 1,
     supporting: String? = null,
     isError: Boolean = false,
+    enabled: Boolean = true,
     numeric: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -454,6 +530,7 @@ fun TextInput(
         singleLine = singleLine,
         minLines = minLines,
         isError = isError,
+        enabled = enabled,
         textStyle = if (mono) MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFamily) else MaterialTheme.typography.bodyLarge,
         supportingText = supporting?.let { { Text(it) } },
         keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
@@ -470,19 +547,21 @@ fun <T> DropdownField(
     options: List<T>,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     describe: (T) -> String = { it.toString() },
     hint: @Composable (T) -> String? = { null },
 ) {
     var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }, modifier = modifier) {
+    ExposedDropdownMenuBox(expanded = expanded && enabled, onExpandedChange = { if (enabled) expanded = it }, modifier = modifier) {
         OutlinedTextField(
-            value = describe(value), onValueChange = {}, readOnly = true, label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+            value = describe(value), onValueChange = {}, readOnly = true, enabled = enabled,
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded && enabled) },
             supportingText = hint(value)?.let { { Text(it) } },
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
         )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        ExposedDropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             options.forEach { opt ->
                 DropdownMenuItem(
                     text = { Text(describe(opt)) },
@@ -496,18 +575,26 @@ fun <T> DropdownField(
 
 /** A switch with title and hint; the whole row toggles it. */
 @Composable
-fun SwitchRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, subtitle: String? = null) {
+fun SwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
     Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(vertical = 8.dp),
+        modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = 8.dp)
+            .alpha(if (enabled) 1f else 0.55f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

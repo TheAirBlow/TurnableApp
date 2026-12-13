@@ -37,9 +37,9 @@ class AndroidLocalServiceHost(private val context: Context) :
     JvmLocalServiceHost(context.filesDir, androidAssetName()) {
 
     override fun onRunningChanged(anyRunning: Boolean) {
-        val intent = Intent(context, LocalServiceForegroundService::class.java)
-        if (anyRunning) ContextCompat.startForegroundService(context, intent)
-        else context.stopService(intent)
+        // A stop is left to the service itself: it must reach startForeground before it can go away,
+        // and stopping the service from here can cancel a start that is still in flight
+        if (anyRunning) ContextCompat.startForegroundService(context, Intent(context, LocalServiceForegroundService::class.java))
     }
 }
 

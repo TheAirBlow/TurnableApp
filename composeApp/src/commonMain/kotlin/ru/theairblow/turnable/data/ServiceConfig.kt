@@ -1,7 +1,6 @@
 package ru.theairblow.turnable.data
 
 import kotlinx.serialization.Serializable
-import ru.theairblow.turnable.subscription.Subscription
 
 @Serializable
 enum class ServiceType { LOCAL, REMOTE }
@@ -31,9 +30,14 @@ data class ServiceConfig(
     val customCorePath: String = "",
     /** Skips automatic captcha solving, so every connection asks for a manual solve. */
     val forceManualCaptcha: Boolean = false,
-    /** Runs the service with debug logging. */
+    /** Runs the service with debug logging (legacy toggle; superseded by [logLevel]). */
     val verbose: Boolean = false,
-)
+    /** Minimum log level (`debug`, `info`, `warn`, `error`); blank falls back to [verbose]. */
+    val logLevel: String = "",
+) {
+    val effectiveLogLevel: String
+        get() = logLevel.ifBlank { if (verbose) "debug" else "info" }
+}
 
 /** The on-device service that simple mode runs; created on first launch. */
 const val DEFAULT_SERVICE_ID = "local"
@@ -47,9 +51,10 @@ data class AppPreferencesData(
     /** Starts the clients that were running when the app last closed. */
     val restoreRunning: Boolean = true,
     val runningClients: Set<String> = emptySet(),
-    val subscriptions: List<Subscription> = emptyList(),
-    /** Shows the services, servers and providers tabs; off keeps the app a plain client. */
+    /** Shows the services tab and advanced controls; off keeps the app a plain client. */
     val advancedMode: Boolean = false,
+    /** Shows server and provider management tabs when [advancedMode] is enabled. */
+    val serverManagement: Boolean = false,
     /** Checks for new core releases from time to time and asks before installing one. */
     val autoUpdate: Boolean = true,
     /** Looks for newer app releases from time to time. */

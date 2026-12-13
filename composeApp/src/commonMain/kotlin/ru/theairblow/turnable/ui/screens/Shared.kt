@@ -32,6 +32,7 @@ import ru.theairblow.turnable.data.ServiceType
 import ru.theairblow.turnable.proto.InstanceInfo
 import ru.theairblow.turnable.service.DEFAULT_CORE_VERSION
 import ru.theairblow.turnable.proto.InstanceStatus
+import ru.theairblow.turnable.proto.isClient
 import ru.theairblow.turnable.ui.components.EmptyState
 import ru.theairblow.turnable.ui.components.StatusKind
 import ru.theairblow.turnable.ui.components.DownloadBar
@@ -59,19 +60,15 @@ val InstanceInfo.statusLabel: String
         InstanceStatus.INSTANCE_STATUS_UNSPECIFIED -> stringResource(Res.string.status_unknown)
     }
 
-val InstanceInfo.isClient: Boolean get() = type == ru.theairblow.turnable.proto.InstanceType.INSTANCE_TYPE_CLIENT
-
-val InstanceInfo.displayName: String get() = name.ifBlank { id }
-
-/** One-line service summary under its name in lists and the detail bar. */
+/** One-line service summary under its name: the version the binary reports, or the release it should run. */
 @Composable
-fun ServiceConfig.displaySubtitle(): String = when (type) {
-    ServiceType.LOCAL -> stringResource(
-        Res.string.service_subtitle_local,
-        if (customCorePath.isNotBlank()) stringResource(Res.string.service_subtitle_custom_core)
-        else version.ifBlank { stringResource(Res.string.service_subtitle_latest) },
-    )
-    ServiceType.REMOTE -> "$host:$port"
+fun rememberServiceSubtitle(vm: AppViewModel, svc: ServiceConfig): String {
+    val reported by vm.serviceVersion.collectAsStateWithLifecycle()
+    val pinned = rememberCoreVersion(vm, svc)
+    return when (svc.type) {
+        ServiceType.LOCAL -> stringResource(Res.string.service_subtitle_local, reported ?: pinned)
+        ServiceType.REMOTE -> "${svc.host}:${svc.port}"
+    }
 }
 
 /** Version the local service [svc] runs; a blank pin follows the newest installed release, which only the host can resolve. */

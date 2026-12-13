@@ -4,8 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +31,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -41,6 +40,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -59,6 +60,7 @@ import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import ru.theairblow.turnable.data.AppPreferencesData
 import ru.theairblow.turnable.data.DEFAULT_SERVICE_ID
+import ru.theairblow.turnable.proto.FlagInfo
 import ru.theairblow.turnable.service.isSupportedCore
 import ru.theairblow.turnable.data.ServiceConfig
 import ru.theairblow.turnable.data.ServiceType
@@ -67,11 +69,10 @@ import ru.theairblow.turnable.service.APP_VERSION
 import ru.theairblow.turnable.service.IS_DEV_BUILD
 import ru.theairblow.turnable.service.MIN_CORE_VERSION
 import ru.theairblow.turnable.service.SERVICE_PROTOCOL_VERSION
-import ru.theairblow.turnable.service.USER_AGENT
-import ru.theairblow.turnable.subscription.Subscription
 import ru.theairblow.turnable.ui.components.AppUpdateActions
 import ru.theairblow.turnable.ui.components.CustomCoreButtons
 import ru.theairblow.turnable.ui.components.DownloadBar
+import ru.theairblow.turnable.ui.components.DropdownField
 import ru.theairblow.turnable.ui.components.ErrorBanner
 import ru.theairblow.turnable.ui.components.InfoRow
 import ru.theairblow.turnable.ui.components.LocalNotifier
@@ -79,6 +80,7 @@ import ru.theairblow.turnable.ui.components.PaneTopBar
 import ru.theairblow.turnable.ui.components.SectionCard
 import ru.theairblow.turnable.ui.components.StatusBadge
 import ru.theairblow.turnable.ui.components.SwitchRow
+import ru.theairblow.turnable.ui.components.TextInput
 import ru.theairblow.turnable.ui.components.WarningText
 import ru.theairblow.turnable.ui.components.rememberClipboardReader
 import ru.theairblow.turnable.ui.components.rememberCopier
@@ -86,11 +88,21 @@ import ru.theairblow.turnable.ui.util.asTag
 import ru.theairblow.turnable.ui.util.formatAgo
 import ru.theairblow.turnable.viewmodel.AppViewModel
 import ru.theairblow.turnable.viewmodel.ConnectionState
+import ru.theairblow.turnable.viewmodel.LOG_LEVELS
+import ru.theairblow.turnable.viewmodel.LOG_LEVEL_FLAG
+import ru.theairblow.turnable.viewmodel.VK_MANAGED_MODE_FLAG
 import turnable.composeapp.generated.resources.*
+
+/** Flags managed internally by the service or CLI that should never clutter the UI. */
+private val HIDDEN_FLAGS = setOf(
+    "non_interactive",
+    "quit_after_auth",
+    VK_MANAGED_MODE_FLAG,
+)
 
 /** Backup format; older backups were a bare list of services, which is still accepted. */
 @Serializable
-private data class Backup(val services: List<ServiceConfig> = emptyList(), val subscriptions: List<Subscription> = emptyList())
+private data class Backup(val services: List<ServiceConfig> = emptyList())
 
 private val backupJson = Json { ignoreUnknownKeys = true }
 
@@ -100,8 +112,15 @@ private val TWO_COLUMNS_FROM = 760.dp
 @Composable
 fun SettingsScreen(vm: AppViewModel) {
     val prefs by vm.prefsData.collectAsStateWithLifecycle()
+    val connection by vm.connection.collectAsStateWithLifecycle()
+    val flags by vm.flags.collectAsStateWithLifecycle()
     val local = prefs.services.firstOrNull { it.id == DEFAULT_SERVICE_ID }
     val advanced = prefs.advancedMode
+    val connected = connection is ConnectionState.Connected
+
+    LaunchedEffect(connection.activeServiceId, connected) {
+        if (connected && flags.isEmpty()) vm.refreshFlags()
+    }
 
     val primary: @Composable ColumnScope.() -> Unit = {
         UpdatesCard(vm, prefs)
@@ -111,6 +130,9 @@ fun SettingsScreen(vm: AppViewModel) {
     val secondary: @Composable ColumnScope.() -> Unit = {
         if (!advanced && local != null) {
             LocalServiceCard(vm, local)
+        }
+        if (connected) {
+            FlagsCard(vm, flags)
         }
         BackupCard(vm, prefs)
         AboutCard()
@@ -171,12 +193,15 @@ private fun GeneralCard(vm: AppViewModel, prefs: AppPreferencesData) {
                 stringResource(Res.string.settings_advanced_mode), prefs.advancedMode, vm::updateAdvancedMode,
                 stringResource(Res.string.settings_advanced_mode_hint),
             )
+            if (prefs.advancedMode) SwitchRow(
+                stringResource(Res.string.settings_server_management), prefs.serverManagement, vm::updateServerManagement,
+                stringResource(Res.string.settings_server_management_hint),
+            )
         }
     }
 }
 
 /** The on-device service in simple mode: state, release and the controls that would otherwise live in Services. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocalServiceCard(vm: AppViewModel, svc: ServiceConfig) {
     val status = rememberServiceStatus(vm, svc)
@@ -189,25 +214,173 @@ private fun LocalServiceCard(vm: AppViewModel, svc: ServiceConfig) {
         title = stringResource(Res.string.settings_service_section), icon = Icons.Default.Hub,
         action = { StatusBadge(status.kind, status.label) },
     ) {
-        InfoRow(stringResource(Res.string.settings_version), if (customCore) stringResource(Res.string.service_custom_core) else coreVersion)
+        val reported by vm.serviceVersion.collectAsStateWithLifecycle()
+        InfoRow(
+            stringResource(Res.string.settings_version),
+            reported ?: coreVersion.takeIf { !customCore } ?: stringResource(Res.string.tools_unknown),
+        )
         if (customCore) InfoRow(stringResource(Res.string.settings_core_file), svc.customCorePath.substringAfterLast('/'), mono = true)
-        else if (!isSupportedCore(coreVersion)) WarningText(stringResource(Res.string.settings_needs_min, MIN_CORE_VERSION))
+        else if (reported == null && !isSupportedCore(coreVersion)) WarningText(stringResource(Res.string.settings_needs_min, MIN_CORE_VERSION))
         download?.let { DownloadBar(it, stringResource(Res.string.download_version, it.version)) }
-        SwitchRow(
-            stringResource(Res.string.settings_force_manual), svc.forceManualCaptcha, { vm.updateForceManualCaptcha(svc.id, it) },
-            stringResource(Res.string.settings_force_manual_hint),
-        )
-        SwitchRow(
-            stringResource(Res.string.settings_verbose), svc.verbose, { vm.updateVerbose(svc.id, it) },
-            stringResource(Res.string.settings_verbose_hint),
-        )
         (connection as? ConnectionState.Failed)?.let { ErrorBanner(it.message) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { vm.restartLocalService(svc.id) }) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { vm.restartLocalService(svc.id) }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                 Text(stringResource(Res.string.action_restart))
             }
             CustomCoreButtons(svc.id, svc.customCorePath) { path -> scope.launch { vm.saveService(svc.copy(customCorePath = path)) } }
+        }
+    }
+}
+
+// ─── Runtime flags ────────────────────────────────────────────────────────────
+
+@Composable
+private fun flagLabel(flag: FlagInfo): String = when (flag.key) {
+    "data_path" -> stringResource(Res.string.flag_data_path_name)
+    "http_proxy" -> stringResource(Res.string.flag_http_proxy_name)
+    "http_proxy_insecure" -> stringResource(Res.string.flag_http_proxy_insecure_name)
+    "link_mtu" -> stringResource(Res.string.flag_link_mtu_name)
+    LOG_LEVEL_FLAG -> stringResource(Res.string.flag_log_level_name)
+    else -> flag.key.replace('.', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
+}
+
+@Composable
+private fun flagDescription(flag: FlagInfo): String? = when (flag.key) {
+    "data_path" -> stringResource(Res.string.flag_data_path_desc)
+    "http_proxy" -> stringResource(Res.string.flag_http_proxy_desc)
+    "http_proxy_insecure" -> null
+    "link_mtu" -> stringResource(Res.string.flag_link_mtu_desc)
+    LOG_LEVEL_FLAG -> stringResource(Res.string.flag_log_level_desc)
+    else -> flag.description.ifBlank { null }
+}
+
+@Composable
+internal fun logLevelLabel(level: String): String = when (level) {
+    "debug" -> stringResource(Res.string.log_level_debug)
+    "info" -> stringResource(Res.string.log_level_info)
+    "warn" -> stringResource(Res.string.log_level_warn)
+    "error" -> stringResource(Res.string.log_level_error)
+    else -> level
+}
+
+@Composable
+private fun FlagsCard(vm: AppViewModel, flags: List<FlagInfo>) {
+    val scope = rememberCoroutineScope()
+    val visible = remember(flags) {
+        flags.filterNot { it.key in HIDDEN_FLAGS || (it.key == "data_path" && it.locked) }
+    }
+    var drafts by remember(flags) { mutableStateOf(flags.associate { it.key to it.value }) }
+    var saving by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var showRefreshSpinner by remember { mutableStateOf(false) }
+    LaunchedEffect(refreshing) {
+        if (refreshing) {
+            delay(200)
+            showRefreshSpinner = true
+        } else {
+            showRefreshSpinner = false
+        }
+    }
+    val changed = remember(visible, drafts) {
+        visible.filter { !it.locked && (drafts[it.key] ?: it.value).trim() != it.value }
+    }
+
+    SectionCard(
+        title = stringResource(Res.string.tools_flags),
+        icon = Icons.Default.Tune,
+        action = {
+            IconButton(
+                enabled = !refreshing && !saving,
+                onClick = {
+                    scope.launch {
+                        refreshing = true
+                        vm.refreshFlags()
+                        refreshing = false
+                    }
+                },
+                modifier = Modifier.size(32.dp),
+            ) {
+                if (showRefreshSpinner) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.Refresh, stringResource(Res.string.action_reload), Modifier.size(18.dp))
+            }
+        },
+    ) {
+        Text(
+            stringResource(Res.string.tools_flags_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (visible.isEmpty()) {
+            Text(
+                stringResource(Res.string.tools_flags_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            return@SectionCard
+        }
+        visible.forEach { flag ->
+            val label = flagLabel(flag)
+            val desc = flagDescription(flag)?.let {
+                if (flag.locked) "$it · ${stringResource(Res.string.tools_flag_locked)}" else it
+            } ?: if (flag.locked) stringResource(Res.string.tools_flag_locked) else null
+            val draft = drafts[flag.key] ?: flag.value
+
+            when {
+                flag.key == LOG_LEVEL_FLAG -> {
+                    val current = draft.ifBlank { flag.default }.lowercase().takeIf { it in LOG_LEVELS } ?: "info"
+                    val levelLabels = LOG_LEVELS.associateWith { logLevelLabel(it) }
+                    DropdownField(
+                        label = label,
+                        value = current,
+                        options = LOG_LEVELS,
+                        enabled = !flag.locked && !saving,
+                        onSelect = { next ->
+                            if (!flag.locked) drafts = drafts + (flag.key to next)
+                        },
+                        describe = { levelLabels[it] ?: it },
+                        hint = { desc },
+                    )
+                }
+                flag.kind == "bool" -> SwitchRow(
+                    title = label,
+                    checked = draft == "true" || draft == "1",
+                    onCheckedChange = { on ->
+                        if (!flag.locked) drafts = drafts + (flag.key to if (on) "true" else "false")
+                    },
+                    subtitle = desc,
+                    enabled = !flag.locked && !saving,
+                )
+                else -> TextInput(
+                    value = draft,
+                    onValueChange = { next ->
+                        val cleaned = if (flag.kind == "int") next.filter { it.isDigit() || it == '-' } else next
+                        drafts = drafts + (flag.key to cleaned)
+                    },
+                    label = label,
+                    mono = true,
+                    numeric = flag.kind == "int",
+                    enabled = !flag.locked && !saving,
+                    supporting = desc,
+                )
+            }
+        }
+        Button(
+            enabled = changed.isNotEmpty() && !saving,
+            onClick = {
+                scope.launch {
+                    saving = true
+                    changed.forEach { flag ->
+                        val nextVal = (drafts[flag.key] ?: flag.value).trim()
+                        vm.setFlag(flag.key, nextVal)
+                    }
+                    saving = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (saving) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            else Text(stringResource(Res.string.action_apply_changes))
         }
     }
 }
@@ -267,12 +440,14 @@ private fun UpdatesCard(vm: AppViewModel, prefs: AppPreferencesData) {
             ) { appUpdate?.let { AppUpdateActions(it, vm::installAppUpdate) } }
 
             if (coreService != null) {
-                val coreVersion = rememberCoreVersion(vm, coreService)
+                val pinnedCore = rememberCoreVersion(vm, coreService)
+                val reportedCore by vm.serviceVersion.collectAsStateWithLifecycle()
+                val coreVersion = reportedCore ?: pinnedCore
                 val updating by vm.updating.collectAsStateWithLifecycle()
                 val download by vm.coreDownload.collectAsStateWithLifecycle()
                 UpdateRow(
                     Icons.Default.Hub, stringResource(Res.string.update_core_name), coreVersion, coreUpdate?.version,
-                    subtitle = if (coreService.customCorePath.isNotBlank()) stringResource(Res.string.service_custom_core) else null,
+                    subtitle = if (coreService.customCorePath.isNotBlank() && reportedCore == null) stringResource(Res.string.service_custom_core) else null,
                     hint = if (appUpdate != null && coreUpdate != null) stringResource(Res.string.update_app_first) else null,
                     busy = if (updating) ({
                         DownloadBar(
@@ -326,7 +501,6 @@ private fun UpdateRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BackupCard(vm: AppViewModel, prefs: AppPreferencesData) {
     val copy = rememberCopier()
@@ -339,30 +513,37 @@ private fun BackupCard(vm: AppViewModel, prefs: AppPreferencesData) {
             stringResource(Res.string.settings_backup_hint),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = {
-                copy(
-                    backupJson.encodeToString(Backup.serializer(), Backup(prefs.services, prefs.subscriptions)),
-                    backupLabel,
-                )
-            }, enabled = prefs.services.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+                onClick = {
+                    copy(
+                        backupJson.encodeToString(Backup.serializer(), Backup(prefs.services)),
+                        backupLabel,
+                    )
+                },
+                enabled = prefs.services.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Icon(Icons.Default.Backup, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                 Text(stringResource(Res.string.settings_copy_backup))
             }
-            OutlinedButton(onClick = {
-                val text = readClipboard().trim()
-                val backup = runCatching { backupJson.decodeFromString(Backup.serializer(), text) }
-                    .recoverCatching { Backup(backupJson.decodeFromString<List<ServiceConfig>>(text)) }
-                    .getOrNull()
-                if (backup == null) scope.launch { notify(getString(Res.string.settings_no_backup)) }
-                else scope.launch {
-                    val added = vm.importServices(backup.services, backup.subscriptions)
-                    notify(
-                        if (added == 0) getString(Res.string.settings_nothing_new)
-                        else getPluralString(Res.plurals.settings_imported, added, added),
-                    )
-                }
-            }) {
+            OutlinedButton(
+                onClick = {
+                    val text = readClipboard().trim()
+                    val backup = runCatching { backupJson.decodeFromString(Backup.serializer(), text) }
+                        .recoverCatching { Backup(backupJson.decodeFromString<List<ServiceConfig>>(text)) }
+                        .getOrNull()
+                    if (backup == null) scope.launch { notify(getString(Res.string.settings_no_backup)) }
+                    else scope.launch {
+                        val added = vm.importServices(backup.services)
+                        notify(
+                            if (added == 0) getString(Res.string.settings_nothing_new)
+                            else getPluralString(Res.plurals.settings_imported, added, added),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Icon(Icons.Default.Restore, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                 Text(stringResource(Res.string.settings_restore_clipboard))
             }
@@ -379,6 +560,5 @@ private fun AboutCard() {
         )
         InfoRow(stringResource(Res.string.settings_version), APP_VERSION.asTag())
         InfoRow(stringResource(Res.string.settings_service_protocol), "v$SERVICE_PROTOCOL_VERSION")
-        InfoRow(stringResource(Res.string.settings_user_agent), USER_AGENT, mono = true)
     }
 }

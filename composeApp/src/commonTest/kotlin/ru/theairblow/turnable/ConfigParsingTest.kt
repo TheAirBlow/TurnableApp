@@ -1,37 +1,51 @@
 package ru.theairblow.turnable
 
-import ru.theairblow.turnable.config.RelayServerConfig
-import ru.theairblow.turnable.config.generateClientConfig
+import ru.theairblow.turnable.config.PORTS_PER_ENTRY
+import ru.theairblow.turnable.config.listenAddrsFor
+import ru.theairblow.turnable.config.parsePlatformSpec
+import ru.theairblow.turnable.config.qualifier
+import ru.theairblow.turnable.config.randomLocalPort
 import ru.theairblow.turnable.config.splitConfigs
-import ru.theairblow.turnable.proto.RouteInfo
-import ru.theairblow.turnable.proto.UserInfo
-import ru.theairblow.turnable.subscription.PORTS_PER_ENTRY
-import ru.theairblow.turnable.subscription.listenAddrsFor
-import ru.theairblow.turnable.subscription.parseLinks
-import ru.theairblow.turnable.subscription.randomLocalPort
-import ru.theairblow.turnable.subscription.suggestedPorts
-import kotlin.io.encoding.Base64
+import ru.theairblow.turnable.proto.PlatformPreview
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class ConfigParsingTest {
+    private val platforms = listOf(
+        PlatformPreview("main", "vk-turn", "vk", "VK TURN", priority = 10),
+        PlatformPreview("main", "vkteams", "vkteams", "VK Teams", priority = 5),
+        PlatformPreview("backup", "vk-turn", "vk", "Backup TURN", priority = 1),
+    )
+
     @Test
-    fun subscriptionAcceptsPlainAndBase64AndSkipsForeignLinks() {
-        val body = "vless://x@h:1#Other\nturnable://a:b@vk.com/wg?type=relay#Home%20WG\nturnable://c:d@vk.com/wg#Home%20WG\n"
-        for (b in listOf(body, Base64.encode(body.encodeToByteArray()))) {
-            val links = parseLinks(b)
-            assertEquals(listOf("Home WG", "Home WG#1"), links.map { it.key })
-            assertEquals("Home WG", links[0].name)
-        }
+    fun specKeepsEveryIdAndEndsWithTheRestMarker() {
+        val selection = parsePlatformSpec("", platforms)
+        assertEquals(platforms.map { it.id }, selection.included.map { it.id })
+        assertEquals("main/vk-turn,vkteams,backup/vk-turn,@", selection.toSpec(qualifier(selection)))
     }
 
     @Test
-    fun suggestedPortsFollowRouteOrderAndFillGapsFromTheBasePort() {
-        val link = "turnable://a:b@vk.com/wg/udp/mpath/https/tcp?type=relay&ports=,9443#Name"
-        assertEquals(listOf(0, 9443), suggestedPorts(link))
-        assertEquals(listOf("127.0.0.1:30000", "127.0.0.1:9443"), listenAddrsFor(suggestedPorts(link), 30000))
-        assertEquals(listOf("127.0.0.1:30000"), listenAddrsFor(suggestedPorts("turnable://a:b@vk.com/wg"), 30000))
-        assertEquals(emptyList(), suggestedPorts("{\"note\": \"?ports=1\"}"))
+    fun exclusionsAndNewEntriesFollowTheSpec() {
+        val parsed = parsePlatformSpec("vkteams,@,!main/vk-turn", platforms)
+        assertEquals(listOf("main/vkteams", "backup/vk-turn"), parsed.included.map { "${it.serverId}/${it.id}" })
+        assertEquals(listOf("main/vk-turn"), parsed.excluded.map { "${it.serverId}/${it.id}" })
+        val spec = parsed.toSpec(qualifier(parsed))
+        assertTrue(spec.endsWith(",@"), spec)
+        // Every entry is named, either to try it or to skip it
+        assertTrue(spec.split(',').filter { it != "@" }.size == platforms.size, spec)
+    }
+
+    @Test
+    fun togglingAndMovingKeepsTheSelectionConsistent() {
+        var selection = parsePlatformSpec("", platforms)
+        val key = selection.included.first()
+        selection = selection.toggle(key)
+        assertTrue(key in selection.excluded && key !in selection.included)
+        selection = selection.toggle(key)
+        assertTrue(key in selection.included)
+        val moved = selection.move(selection.included.last(), up = true)
+        assertEquals(selection.included.last(), moved.included[selection.included.size - 2])
     }
 
     @Test
@@ -44,25 +58,16 @@ class ConfigParsingTest {
     }
 
     @Test
+    fun listenAddressesFollowPortHintsInRouteOrder() {
+        assertEquals(listOf("127.0.0.1:30000"), listenAddrsFor(emptyList(), 30000))
+        assertEquals(listOf("127.0.0.1:30000", "127.0.0.1:9443"), listenAddrsFor(listOf(0, 9443), 30000))
+    }
+
+    @Test
     fun splitConfigsKeepsJsonWholeAndIgnoresBracesInStrings() {
         val text = "turnable://one\n{\n  \"name\": \"a } b\",\n  \"x\": {\"y\": 1}\n}\nturnable://two"
         val parts = splitConfigs(text)
         assertEquals(3, parts.size)
         assertEquals("turnable://two", parts[2])
-    }
-
-    @Test
-    fun generatedClientConfigMirrorsGo() {
-        val server = RelayServerConfig(callId = "123", pubKey = "PUB", publicIp = "203.0.113.45", listenAddr = "0.0.0.0:56000")
-        val user = UserInfo("uuid", listOf("wg", "https"), "relay", peers = 0)
-        val cfg = generateClientConfig(server, user, listOf(
-            RouteInfo("wg", socket = "udp", transport = "none", name = "WG"),
-            RouteInfo("https", socket = "tcp", transport = "", encryption = "full"),
-        ))
-        assertEquals("203.0.113.45:56000", cfg.gateway)
-        assertEquals(listOf("", "mpath"), cfg.routes.map { it.transport })
-        assertEquals("full", cfg.encryption)
-        assertEquals(1, cfg.peers)
-        assertEquals("WG", cfg.name)
     }
 }

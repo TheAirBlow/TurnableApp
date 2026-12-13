@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -67,13 +67,16 @@ import ru.theairblow.turnable.config.prettyJson
 import ru.theairblow.turnable.proto.GetInstanceResponse
 import ru.theairblow.turnable.config.parseClientConfig
 import ru.theairblow.turnable.proto.InstanceInfo
+import ru.theairblow.turnable.proto.displayName
+import ru.theairblow.turnable.proto.isClient
+import ru.theairblow.turnable.proto.isRunning
 import ru.theairblow.turnable.proto.InstanceStatus
 import ru.theairblow.turnable.proto.InstanceType
-import ru.theairblow.turnable.subscription.Subscription
 import ru.theairblow.turnable.ui.components.AdaptiveListDetail
 import ru.theairblow.turnable.ui.components.ConfirmDialog
 import ru.theairblow.turnable.ui.components.EmptyState
 import ru.theairblow.turnable.ui.components.ErrorBanner
+import ru.theairblow.turnable.ui.components.FullScreenDialog
 import ru.theairblow.turnable.ui.components.IconTile
 import ru.theairblow.turnable.ui.components.InfoRow
 import ru.theairblow.turnable.ui.components.ListCard
@@ -84,6 +87,7 @@ import ru.theairblow.turnable.ui.components.StatusDot
 import ru.theairblow.turnable.ui.components.color
 import ru.theairblow.turnable.ui.components.SwitchRow
 import ru.theairblow.turnable.ui.components.TextInput
+import ru.theairblow.turnable.ui.components.avoidSnackbar
 import ru.theairblow.turnable.ui.components.rememberCopier
 import ru.theairblow.turnable.ui.theme.MonoFamily
 import ru.theairblow.turnable.ui.util.formatBytes
@@ -95,6 +99,7 @@ import turnable.composeapp.generated.resources.*
 private sealed interface InstancePane {
     data object Create : InstancePane
     data class Detail(val id: String) : InstancePane
+    data class Edit(val id: String, val details: GetInstanceResponse) : InstancePane
     data class Logs(val id: String) : InstancePane
 }
 
@@ -104,12 +109,25 @@ fun ServersScreen(vm: AppViewModel, openServices: () -> Unit) {
     val all by vm.instances.collectAsStateWithLifecycle()
     val instances = all.filter { it.type == InstanceType.INSTANCE_TYPE_SERVER }
     var pane by remember { mutableStateOf<InstancePane?>(null) }
+    val scope = rememberCoroutineScope()
 
     ConnectionGate(vm, openServices) {
         AdaptiveListDetail(
             detailKey = pane,
-            onCloseDetail = { pane = (pane as? InstancePane.Logs)?.let { InstancePane.Detail(it.id) } },
-            parent = { (it as? InstancePane.Logs)?.let { p -> InstancePane.Detail(p.id) } },
+            onCloseDetail = {
+                pane = when (val p = pane) {
+                    is InstancePane.Logs -> InstancePane.Detail(p.id)
+                    is InstancePane.Edit -> InstancePane.Detail(p.id)
+                    else -> null
+                }
+            },
+            parent = {
+                when (it) {
+                    is InstancePane.Logs -> InstancePane.Detail(it.id)
+                    is InstancePane.Edit -> InstancePane.Detail(it.id)
+                    else -> null
+                }
+            },
             list = {
                 ServerList(vm, instances, selectedId = (pane as? InstancePane.Detail)?.id,
                     onOpen = { pane = InstancePane.Detail(it.id) }, onCreate = { pane = InstancePane.Create })
@@ -124,7 +142,30 @@ fun ServersScreen(vm: AppViewModel, openServices: () -> Unit) {
                         // Stopped elsewhere (or just removed): nothing left to show
                         LaunchedEffect(p.id) { pane = null }
                     } else {
-                        InstanceDetail(vm, info, onBack = { pane = null }, onLogs = { pane = InstancePane.Logs(info.id) })
+                        InstanceDetail(
+                            vm, info, onBack = { pane = null },
+                            onLogs = { pane = InstancePane.Logs(info.id) },
+                            onEditServer = { pane = InstancePane.Edit(info.id, it) },
+                        )
+                    }
+                }
+                is InstancePane.Edit -> {
+                    val info = instances.firstOrNull { it.id == p.id }
+                    if (info == null) LaunchedEffect(p.id) { pane = null }
+                    else EditServerPane(vm, info, p.details, onClose = { pane = InstancePane.Detail(p.id) }) { payload ->
+                        pane = InstancePane.Detail(p.id)
+                        scope.launch {
+                            vm.mutate {
+                                updateInstance(
+                                    info.id,
+                                    name = payload.name,
+                                    autostart = payload.autostart,
+                                    config = payload.config,
+                                    serverId = payload.serverId,
+                                    providerUuid = payload.providerUuid,
+                                )
+                            }
+                        }
                     }
                 }
                 is InstancePane.Logs -> LogsPane(
@@ -149,6 +190,7 @@ private fun ServerList(vm: AppViewModel, instances: List<InstanceInfo>, selected
             ExtendedFloatingActionButton(
                 onClick = onCreate, icon = { Icon(Icons.Default.Add, null) },
                 text = { Text(stringResource(Res.string.servers_new)) },
+                modifier = Modifier.avoidSnackbar(),
             )
         },
     ) { padding ->
@@ -180,7 +222,14 @@ private fun ServerList(vm: AppViewModel, instances: List<InstanceInfo>, selected
 }
 
 @Composable
-internal fun InstanceDetail(vm: AppViewModel, info: InstanceInfo, onBack: () -> Unit, onLogs: () -> Unit, onEditClient: ((GetInstanceResponse) -> Unit)? = null) {
+internal fun InstanceDetail(
+    vm: AppViewModel,
+    info: InstanceInfo,
+    onBack: () -> Unit,
+    onLogs: () -> Unit,
+    onEditClient: ((GetInstanceResponse) -> Unit)? = null,
+    onEditServer: ((GetInstanceResponse) -> Unit)? = null,
+) {
     var details by remember(info.id) { mutableStateOf<GetInstanceResponse?>(null) }
     var error by remember(info.id) { mutableStateOf<String?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
@@ -188,8 +237,8 @@ internal fun InstanceDetail(vm: AppViewModel, info: InstanceInfo, onBack: () -> 
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val copy = rememberCopier()
-    val prefs by vm.prefsData.collectAsStateWithLifecycle()
-    val group = remember(prefs.subscriptions, info.id) { vm.subscriptionOf(info.id) }
+    val groups by vm.groups.collectAsStateWithLifecycle()
+    val group = remember(groups, info.id) { vm.groupOf(info.id) }
 
     // Status changes arrive as new InstanceInfo; reload the details with them
     LaunchedEffect(info) {
@@ -214,8 +263,15 @@ internal fun InstanceDetail(vm: AppViewModel, info: InstanceInfo, onBack: () -> 
             ) {
                 IconButton(onClick = onLogs) { Icon(Icons.AutoMirrored.Filled.Article, stringResource(Res.string.instance_logs)) }
                 IconButton(
-                    onClick = { if (info.isClient && onEditClient != null) details?.let(onEditClient) else editing = true },
-                    enabled = !info.isClient || onEditClient == null || details != null,
+                    onClick = {
+                        when {
+                            info.isClient && onEditClient != null -> details?.let(onEditClient)
+                            !info.isClient && onEditServer != null -> details?.let(onEditServer)
+                            else -> editing = true
+                        }
+                    },
+                    enabled = (!info.isClient || onEditClient == null || details != null) &&
+                        (info.isClient || onEditServer == null || details != null),
                 ) { Icon(Icons.Default.Edit, stringResource(Res.string.action_edit)) }
                 IconButton(onClick = { confirmRemove = true }) {
                     Icon(Icons.Default.Delete, stringResource(Res.string.action_remove), tint = MaterialTheme.colorScheme.error)
@@ -237,7 +293,7 @@ internal fun InstanceDetail(vm: AppViewModel, info: InstanceInfo, onBack: () -> 
                             Text(info.statusLabel, style = MaterialTheme.typography.labelMedium, color = info.statusKind.color(), fontWeight = FontWeight.SemiBold)
                         }
                         if (group != null) Text(
-                            stringResource(Res.string.instance_from_group, group.displayName),
+                            stringResource(Res.string.instance_from_group, group.name.ifBlank { group.id }),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -264,11 +320,14 @@ internal fun InstanceDetail(vm: AppViewModel, info: InstanceInfo, onBack: () -> 
                     stringResource(Res.string.instance_autostart_hint),
                 )
                 InfoRow(stringResource(Res.string.instance_id), info.id, mono = true, copyable = true)
+                if (info.activeServerId.isNotBlank()) InfoRow(stringResource(Res.string.instance_active_server), info.activeServerId, mono = true)
+                if (info.activePlatformId.isNotBlank()) InfoRow(stringResource(Res.string.instance_active_platform), info.activePlatformId, mono = true)
+                if (info.error.isNotBlank()) ErrorBanner(info.error)
             }
             error?.let { ErrorBanner(it) }
 
             val d = details
-            if (info.isClient && d != null) ClientEndpointsCard(vm, d)
+            if (info.isClient && d != null) ClientEndpointsCard(d)
             if (!info.isClient && running) ServerStatsSection(vm, info)
 
             if (d != null && d.config.isNotBlank()) {
@@ -299,7 +358,7 @@ internal fun InstanceDetail(vm: AppViewModel, info: InstanceInfo, onBack: () -> 
     if (confirmRemove) ConfirmDialog(
         title = stringResource(Res.string.instance_remove_title, info.displayName),
         text = stringResource(Res.string.instance_remove_body) +
-            (if (group != null) stringResource(Res.string.instance_remove_group_suffix, group.displayName) else "") +
+            (if (group != null) stringResource(Res.string.instance_remove_group_suffix, group.name.ifBlank { group.id }) else "") +
             stringResource(Res.string.instance_remove_stop_hint),
         confirmLabel = stringResource(Res.string.action_remove),
         onConfirm = { scope.launch { vm.mutate { stopInstance(info.id) }.onSuccess { onBack() } } },
@@ -311,13 +370,30 @@ internal fun InstanceDetail(vm: AppViewModel, info: InstanceInfo, onBack: () -> 
 @Composable
 internal fun EditClientScreen(vm: AppViewModel, info: InstanceInfo, details: GetInstanceResponse, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val groups by vm.groups.collectAsStateWithLifecycle()
     EditClientPane(
-        vm, info, details.listenAddrs, details.config, onClose = onClose,
-        onSave = { name, addrs, config ->
+        vm, info, details, onClose = onClose, groups = groups,
+        onSave = { payload ->
             onClose()
             scope.launch {
-                vm.mutate { updateInstance(info.id, name = name.takeIf { it != info.name }, config = config, listenAddrs = addrs) }
-                if (vm.subscriptionOf(info.id) != null) vm.markEntryEdited(info.id)
+                vm.mutate {
+                    updateInstance(
+                        info.id,
+                        name = payload.name.takeIf { it != info.name },
+                        autostart = payload.autostart,
+                        config = payload.config,
+                        listenAddrs = payload.addrs,
+                        resetListenAddrs = payload.resetAddrs,
+                        groupId = payload.groupId,
+                        serverId = payload.serverId,
+                        platformId = payload.spec,
+                        forcePlatform = payload.force,
+                        retries = payload.retries,
+                        resetRetries = payload.resetRetries,
+                        subscriptionOption = payload.option,
+                        subscriptionOptionName = payload.optionName,
+                    )
+                }
             }
         },
     )
@@ -327,38 +403,86 @@ internal fun EditClientScreen(vm: AppViewModel, info: InstanceInfo, details: Get
 @Composable
 private fun EditNameDialog(info: InstanceInfo, onDismiss: () -> Unit, onSave: (name: String) -> Unit) {
     var name by remember { mutableStateOf(info.name) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(Res.string.instance_edit_title, info.displayName)) },
-        text = { TextInput(name, { name = it }, stringResource(Res.string.form_name), isError = name.isBlank()) },
-        confirmButton = {
-            Button(enabled = name.isNotBlank() && name != info.name, onClick = { onSave(name.trim()) }) {
+    FullScreenDialog(
+        title = stringResource(Res.string.instance_edit_title, info.displayName),
+        onDismiss = onDismiss,
+        actions = {
+            TextButton(enabled = name.isNotBlank() && name != info.name, onClick = { onSave(name.trim()) }) {
                 Text(stringResource(Res.string.action_save))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(Res.string.action_cancel)) } },
-    )
+    ) {
+        TextInput(name, { name = it }, stringResource(Res.string.form_name))
+    }
 }
 
-/** Local ports a client listens on, plus share actions for its config. */
-@Composable
-private fun ClientEndpointsCard(vm: AppViewModel, d: GetInstanceResponse) {
-    // Route IDs live in the JSON form of the config; links are converted by the service
-    var routeIds by remember(d.config) { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(d.config) {
-        val json = if (d.config.trimStart().startsWith("{")) d.config else vm.request { convertClientConfig(d.config) }.getOrNull()
-        routeIds = json?.let(::parseClientConfig)?.routes?.map { it.routeId }.orEmpty()
+/** Mirrors Turnable's `-l` route address resolution when a client is stopped; uses `:*` when no port is fixed. */
+private fun previewRouteAddr(listenAddrs: List<String>, index: Int, portHint: Int): String {
+    val base = listenAddrs.firstOrNull().orEmpty()
+    val baseHost = base.substringBeforeLast(':', "").ifBlank { "127.0.0.1" }
+    val basePort = base.substringAfterLast(':', "").toIntOrNull() ?: 0
+    if (index < listenAddrs.size) {
+        val raw = listenAddrs[index]
+        val h = raw.substringBeforeLast(':', "").ifBlank { baseHost }
+        val p = raw.substringAfterLast(':', "")
+        if (p.isNotEmpty() && p != "0") return raw
+        return if (portHint > 0) "$h:$portHint" else "$h:*"
     }
+    if (portHint > 0) return "$baseHost:$portHint"
+    if (basePort != 0) return "$baseHost:${basePort + index}"
+    return "$baseHost:*"
+}
+
+/** Local ports a client listens on, plus its route details and client overrides. */
+@Composable
+private fun ClientEndpointsCard(d: GetInstanceResponse) {
+    val addrs = d.listenAddrs.ifEmpty { d.info?.client?.listenAddrs.orEmpty() }
+    val routes = d.info?.client?.routes.orEmpty()
     SectionCard(title = stringResource(Res.string.instance_local_endpoints), icon = Icons.Default.Link) {
-        if (d.listenAddrs.isEmpty()) {
+        if (addrs.isEmpty() && routes.isEmpty()) {
             Text(
                 stringResource(Res.string.instance_default_endpoint),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        d.listenAddrs.forEachIndexed { i, addr ->
-            InfoRow(routeIds.getOrNull(i)?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.instance_route_n, i + 1), addr, mono = true, copyable = true)
+        val copy = rememberCopier()
+        val count = maxOf(addrs.size, routes.size)
+        for (i in 0 until count) {
+            val route = routes.getOrNull(i)
+            val addr = route?.listenAddr?.ifBlank { null }
+                ?: previewRouteAddr(addrs, i, route?.portHint ?: 0)
+            val label = route?.let { it.name.ifBlank { it.id } } ?: stringResource(Res.string.instance_route_n, i + 1)
+            val proto = route?.socket?.trim()?.uppercase().orEmpty()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (proto.isNotEmpty()) Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            Text(
+                                proto,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        Text(addr, style = MaterialTheme.typography.bodyMedium, fontFamily = MonoFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (!addr.endsWith(":*")) IconButton(onClick = { copy(addr, label) }, Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Default.ContentCopy, stringResource(Res.string.action_copy_label, label),
+                        Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
+        if (d.serverId.isNotBlank()) InfoRow(stringResource(Res.string.form_pin_server), d.serverId, mono = true)
+        if (d.platformId.isNotBlank()) InfoRow(stringResource(Res.string.platforms_spec_label), d.platformId, mono = true)
+        if (d.forcePlatform) InfoRow(stringResource(Res.string.form_force_platform), stringResource(Res.string.status_enabled))
+        d.retries?.let { InfoRow(stringResource(Res.string.form_retries), it.toString(), mono = true) }
     }
 }
 

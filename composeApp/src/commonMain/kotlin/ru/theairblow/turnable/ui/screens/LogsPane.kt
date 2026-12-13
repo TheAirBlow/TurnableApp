@@ -37,11 +37,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -52,19 +54,21 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import ru.theairblow.turnable.ui.util.PredictiveBack
 import ru.theairblow.turnable.data.DEFAULT_SERVICE_ID
 import ru.theairblow.turnable.ui.components.EmptyState
 import ru.theairblow.turnable.ui.components.PaneTopBar
+import ru.theairblow.turnable.ui.components.avoidSnackbar
 import ru.theairblow.turnable.ui.components.rememberCopier
 import ru.theairblow.turnable.ui.theme.MonoFamily
 import ru.theairblow.turnable.ui.theme.TurnableTheme
 import ru.theairblow.turnable.ui.util.formatClock
 import ru.theairblow.turnable.viewmodel.AppViewModel
+import ru.theairblow.turnable.viewmodel.LOG_LEVEL_FLAG
 import ru.theairblow.turnable.viewmodel.LogEntry
+import ru.theairblow.turnable.viewmodel.LogScrollState
 import turnable.composeapp.generated.resources.*
 
 /** slog levels: debug -4, info 0, warn 4, error 8. */
@@ -93,12 +97,15 @@ fun LogsPane(
     verbose: Boolean? = null,
 ) {
     val logs by vm.logs.collectAsStateWithLifecycle()
+    val flags by vm.flags.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf(LogLevel.INFO) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val copy = rememberCopier()
-    val hasDebug = verbose == true || logs.any { it.level < LogLevel.INFO.min }
+    // Verbose is the logging.min_level flag now, so the service reports it live
+    val liveDebug = flags.firstOrNull { it.key == LOG_LEVEL_FLAG }?.value == "debug"
+    val hasDebug = verbose == true || liveDebug || logs.any { it.level < LogLevel.INFO.min }
     val levels = LogLevel.entries.filter { hasDebug || it != LogLevel.DEBUG }
     val minLevel = if (picked in levels) picked else LogLevel.INFO
     val copyLabel = stringResource(Res.string.logs_copy_label)
@@ -110,13 +117,65 @@ fun LogsPane(
                 (query.isBlank() || e.message.contains(query, true) || e.attrs.any { it.value.contains(query, true) })
         }
     }
-    // Pinned to the bottom until the user scrolls away; new lines must not unpin it
-    var atBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.filter { !it }.collect { atBottom = !listState.canScrollForward }
+    val paneKey = instanceId.orEmpty()
+    val saved = remember(paneKey) { vm.logScrollStates[paneKey] ?: LogScrollState() }
+    val initialAnchorIndex = remember(paneKey) {
+        if (!saved.pinned && saved.anchorId != null) shown.indexOfFirst { it.id == saved.anchorId } else -1
     }
-    LaunchedEffect(shown.size) {
-        if (shown.isNotEmpty() && atBottom) listState.scrollToItem(shown.lastIndex)
+    var atBottom by remember(paneKey) { mutableStateOf(saved.pinned || initialAnchorIndex < 0) }
+    var restored by remember(paneKey) { mutableStateOf(false) }
+    val latestShown by rememberUpdatedState(shown)
+
+    // Restore saved position once on open, or jump to bottom if pinned / anchor cycled out
+    LaunchedEffect(paneKey, shown.isNotEmpty()) {
+        if (restored || shown.isEmpty()) return@LaunchedEffect
+        restored = true
+        if (!saved.pinned && saved.anchorId != null) {
+            val idx = shown.indexOfFirst { it.id == saved.anchorId }
+            if (idx >= 0) {
+                atBottom = false
+                listState.scrollToItem(idx, saved.anchorOffset)
+                return@LaunchedEffect
+            }
+        }
+        atBottom = true
+        listState.scrollToItem(shown.lastIndex)
+    }
+
+    // Track user scrolls only (ignore initial idle frame before first scroll)
+    LaunchedEffect(listState) {
+        var wasScrolling = false
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                wasScrolling = true
+            } else if (wasScrolling) {
+                wasScrolling = false
+                val pinned = !listState.canScrollForward
+                atBottom = pinned
+                val anchorId = latestShown.getOrNull(listState.firstVisibleItemIndex)?.id
+                vm.logScrollStates[paneKey] = LogScrollState(pinned, anchorId, listState.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+
+    // Save current position when leaving the tab
+    DisposableEffect(paneKey) {
+        onDispose {
+            val current = latestShown
+            val anchorId = current.getOrNull(listState.firstVisibleItemIndex)?.id
+            vm.logScrollStates[paneKey] = LogScrollState(
+                pinned = atBottom || !listState.canScrollForward,
+                anchorId = anchorId,
+                anchorOffset = listState.firstVisibleItemScrollOffset,
+            )
+        }
+    }
+
+    // Keep pinned at bottom as new lines arrive (keyed on last line ID so full ring buffers still scroll)
+    LaunchedEffect(shown.lastOrNull()?.id, atBottom, restored) {
+        if (restored && shown.isNotEmpty() && atBottom) {
+            listState.scrollToItem(shown.lastIndex)
+        }
     }
 
     PredictiveBack(enabled = onBack != null, onBack = { onBack?.invoke() }, modifier = Modifier.fillMaxSize()) {
@@ -134,7 +193,14 @@ fun LogsPane(
             }
         },
         floatingActionButton = {
-            if (!atBottom && shown.isNotEmpty()) SmallFloatingActionButton(onClick = { scope.launch { listState.animateScrollToItem(shown.lastIndex) } }) {
+            if (!atBottom && shown.isNotEmpty()) SmallFloatingActionButton(
+                onClick = {
+                    atBottom = true
+                    vm.logScrollStates[paneKey] = LogScrollState(pinned = true)
+                    scope.launch { listState.animateScrollToItem(shown.lastIndex) }
+                },
+                modifier = Modifier.avoidSnackbar(),
+            ) {
                 Icon(Icons.Default.KeyboardDoubleArrowDown, stringResource(Res.string.logs_jump_latest))
             }
         },
@@ -209,7 +275,7 @@ fun LogsScreen(vm: AppViewModel) {
     val local = prefs.services.firstOrNull { it.id == DEFAULT_SERVICE_ID }
     LogsPane(
         vm, title = stringResource(Res.string.services_service_logs),
-        verbose = local?.verbose,
+        verbose = local?.effectiveLogLevel == "debug",
     )
 }
 

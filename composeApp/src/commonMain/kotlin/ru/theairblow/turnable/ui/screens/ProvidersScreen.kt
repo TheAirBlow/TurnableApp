@@ -12,14 +12,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.AltRoute
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Inventory2
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -54,18 +54,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import ru.theairblow.turnable.config.Choices
 import ru.theairblow.turnable.config.ConfigJson
 import ru.theairblow.turnable.config.ProviderConfig
-import ru.theairblow.turnable.config.generateClientConfig
-import ru.theairblow.turnable.config.parseServerConfig
+import ru.theairblow.turnable.config.RouteConfig
 import ru.theairblow.turnable.config.prettyJson
-import ru.theairblow.turnable.proto.InstanceInfo
-import ru.theairblow.turnable.proto.InstanceType
+import ru.theairblow.turnable.proto.AccessInfo
+import ru.theairblow.turnable.proto.NameMultipleInfo
 import ru.theairblow.turnable.proto.ProviderInfo
 import ru.theairblow.turnable.proto.RouteInfo
+import ru.theairblow.turnable.proto.ServerAccessInfo
 import ru.theairblow.turnable.proto.UserInfo
 import ru.theairblow.turnable.ui.components.AdaptiveListDetail
 import ru.theairblow.turnable.ui.components.ConfirmDialog
@@ -73,6 +72,7 @@ import ru.theairblow.turnable.ui.components.DropdownField
 import ru.theairblow.turnable.ui.components.EmptyState
 import ru.theairblow.turnable.ui.components.ErrorBanner
 import ru.theairblow.turnable.ui.components.FormSection
+import ru.theairblow.turnable.ui.components.FullScreenDialog
 import ru.theairblow.turnable.ui.components.IconTile
 import ru.theairblow.turnable.ui.components.InfoRow
 import ru.theairblow.turnable.ui.components.ListCard
@@ -82,6 +82,7 @@ import ru.theairblow.turnable.ui.components.StatusBadge
 import ru.theairblow.turnable.ui.components.StatusKind
 import ru.theairblow.turnable.ui.components.SwitchRow
 import ru.theairblow.turnable.ui.components.TextInput
+import ru.theairblow.turnable.ui.components.avoidSnackbar
 import ru.theairblow.turnable.ui.components.rememberCopier
 import ru.theairblow.turnable.ui.theme.MonoFamily
 import ru.theairblow.turnable.ui.util.shortId
@@ -119,6 +120,7 @@ fun ProvidersScreen(vm: AppViewModel, openServices: () -> Unit) {
                         ExtendedFloatingActionButton(
                             onClick = { pane = ProviderPane.Add }, icon = { Icon(Icons.Default.Add, null) },
                             text = { Text(stringResource(Res.string.providers_new)) },
+                            modifier = Modifier.avoidSnackbar(),
                         )
                     },
                 ) { padding ->
@@ -178,7 +180,7 @@ private fun AddProviderPane(vm: AppViewModel, onClose: () -> Unit, onCreated: (S
 
     val config = when (type) {
         "json" -> ConfigJson.encodeToString(ProviderConfig.serializer(), ProviderConfig("json", path = path.trim()))
-        else -> raw.trim().ifBlank { """{"type":"raw","routes":[],"users":[]}""" }
+        else -> raw.trim().ifBlank { """{"type":"raw","routes":{},"users":{}}""" }
     }
 
     Scaffold(topBar = {
@@ -204,13 +206,8 @@ private fun AddProviderPane(vm: AppViewModel, onClose: () -> Unit, onCreated: (S
         ) {
             error?.let { ErrorBanner(it) { error = null } }
             TextInput(name, { name = it }, stringResource(Res.string.provider_name))
-            TextInput(
-                uuid, { uuid = it.trim() }, stringResource(Res.string.provider_uuid_optional),
-                mono = true,
-            )
-            DropdownField(
-                stringResource(Res.string.provider_type), type, listOf("raw", "json"), { type = it },
-            )
+            TextInput(uuid, { uuid = it.trim() }, stringResource(Res.string.provider_uuid_optional), mono = true)
+            DropdownField(stringResource(Res.string.provider_type), type, listOf("raw", "json"), { type = it })
             if (type == "json") TextInput(path, { path = it }, stringResource(Res.string.provider_path), mono = true)
             else TextInput(
                 raw, { raw = it }, stringResource(Res.string.provider_initial_config),
@@ -285,14 +282,18 @@ private fun ProviderDetail(vm: AppViewModel, provider: ProviderInfo, onBack: () 
                     if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     EntityRow(
                         title = r.name.ifBlank { r.id },
-                        lines = listOf("${r.id} · ${r.address}:${r.port}", "${r.socket} · ${r.transport.ifBlank { "mpath" }} · ${r.encryption.ifBlank { "handshake" }}"),
+                        lines = listOf(
+                            "${r.id} · ${r.target}",
+                            "${r.socket} · ${if (r.public) stringResource(Res.string.provider_public) else stringResource(Res.string.provider_private)}" +
+                                (r.portHint.takeIf { it > 0 }?.let { " · $it" } ?: ""),
+                        ),
                         onEdit = { editRoute = r }, onDelete = { deleteRoute = r },
                     )
                 }
             }
 
             SectionCard(title = stringResource(Res.string.provider_users_n, users.size), icon = Icons.Default.Person, action = {
-                IconButton(onClick = { editUser = UserInfo(uuid = newUuid(), type = "relay", peers = 1) }, Modifier.size(32.dp)) {
+                IconButton(onClick = { editUser = UserInfo(uuid = newUuid()) }, Modifier.size(32.dp)) {
                     Icon(Icons.Default.PersonAdd, stringResource(Res.string.provider_add_user))
                 }
             }) {
@@ -302,13 +303,17 @@ private fun ProviderDetail(vm: AppViewModel, provider: ProviderInfo, onBack: () 
                 )
                 users.forEachIndexed { i, u ->
                     if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    val peersLine = pluralStringResource(Res.plurals.provider_user_line, u.peers, u.type, u.peers) +
-                        if (u.forceturn) stringResource(Res.string.provider_force_turn) else ""
-                    val routeNames = u.allowedRoutes.joinToString(", ")
+                    val routeNames = u.routes?.allowed.orEmpty().joinToString(", ")
                     val routesValue = if (routeNames.isEmpty()) stringResource(Res.string.provider_routes_none) else routeNames
+                    val servers = u.servers.filter { it.serverId.isNotBlank() }
+                        .joinToString(", ") { it.serverId }
+                        .ifBlank { stringResource(Res.string.provider_routes_none) }
                     EntityRow(
                         title = u.uuid, mono = true,
-                        lines = listOf(peersLine, stringResource(Res.string.provider_routes_prefix, routesValue)),
+                        lines = listOf(
+                            stringResource(Res.string.provider_routes_prefix, routesValue),
+                            stringResource(Res.string.provider_servers_prefix, servers),
+                        ),
                         onEdit = { editUser = u }, onDelete = { deleteUser = u },
                         extra = {
                             IconButton(onClick = { shareUser = u }) {
@@ -333,12 +338,23 @@ private fun ProviderDetail(vm: AppViewModel, provider: ProviderInfo, onBack: () 
         }
     }
 
-    if (renaming) RenameProviderDialog(
-        provider.name, onDismiss = { renaming = false },
-        onSave = { name -> renaming = false; mutate { updateProvider(provider.uuid, name = name) } },
+    if (renaming) EditProviderDialog(
+        currentName = provider.name,
+        currentConfig = config,
+        onDismiss = { renaming = false },
+        onSave = { name, newConfig ->
+            renaming = false
+            mutate {
+                updateProvider(
+                    provider.uuid,
+                    name = name.takeIf { it != provider.name },
+                    config = newConfig.takeIf { it != config },
+                )
+            }
+        },
     )
     editRoute?.let { r ->
-        RouteDialog(r, isNew = routes.none { it.id == r.id && r.id.isNotEmpty() }, onDismiss = { editRoute = null }) { route ->
+        RouteDialog(r, onDismiss = { editRoute = null }) { route ->
             editRoute = null
             mutate { addRoute(provider.uuid, route) }
         }
@@ -349,13 +365,13 @@ private fun ProviderDetail(vm: AppViewModel, provider: ProviderInfo, onBack: () 
             mutate { addUser(provider.uuid, user) }
         }
     }
-    shareUser?.let { u -> ShareConfigDialog(vm, u, routes, onDismiss = { shareUser = null }) }
+    shareUser?.let { u -> ShareConfigDialog(vm, u, onDismiss = { shareUser = null }) }
     deleteRoute?.let { r ->
         ConfirmDialog(
             stringResource(Res.string.provider_delete_route_title, r.id),
             stringResource(Res.string.provider_delete_route_body),
             stringResource(Res.string.action_delete),
-            onConfirm = { mutate { deleteRoute(provider.uuid, r.id) } }, onDismiss = { deleteRoute = null },
+            onConfirm = { deleteRoute = null; mutate { deleteRoute(provider.uuid, r.id) } }, onDismiss = { deleteRoute = null },
         )
     }
     deleteUser?.let { u ->
@@ -363,7 +379,7 @@ private fun ProviderDetail(vm: AppViewModel, provider: ProviderInfo, onBack: () 
             stringResource(Res.string.provider_delete_user_title),
             stringResource(Res.string.provider_delete_user_body, u.uuid),
             stringResource(Res.string.action_delete),
-            onConfirm = { mutate { deleteUser(provider.uuid, u.uuid) } }, onDismiss = { deleteUser = null },
+            onConfirm = { deleteUser = null; mutate { deleteUser(provider.uuid, u.uuid) } }, onDismiss = { deleteUser = null },
         )
     }
     if (confirmDelete) ConfirmDialog(
@@ -376,19 +392,25 @@ private fun ProviderDetail(vm: AppViewModel, provider: ProviderInfo, onBack: () 
 }
 
 @Composable
-private fun RenameProviderDialog(current: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var name by remember { mutableStateOf(current) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(Res.string.provider_rename_title)) },
-        text = { TextInput(name, { name = it }, stringResource(Res.string.provider_name)) },
-        confirmButton = {
-            Button(enabled = name.isNotBlank() && name != current, onClick = { onSave(name.trim()) }) {
+private fun EditProviderDialog(currentName: String, currentConfig: String, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+    var name by remember { mutableStateOf(currentName) }
+    var config by remember { mutableStateOf(prettyJson(currentConfig)) }
+    val changed = name.trim() != currentName || config.trim() != prettyJson(currentConfig).trim()
+    FullScreenDialog(
+        title = stringResource(Res.string.provider_edit_title),
+        onDismiss = onDismiss,
+        actions = {
+            TextButton(enabled = name.isNotBlank() && changed, onClick = { onSave(name.trim(), config.trim()) }) {
                 Text(stringResource(Res.string.action_save))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(Res.string.action_cancel)) } },
-    )
+    ) {
+        TextInput(name, { name = it }, stringResource(Res.string.provider_name))
+        TextInput(
+            config, { config = it }, stringResource(Res.string.provider_raw_config),
+            mono = true, singleLine = false, minLines = 6,
+        )
+    }
 }
 
 @Composable
@@ -416,167 +438,264 @@ private fun EntityRow(
 // ─── Dialogs ──────────────────────────────────────────────────────────────────
 
 @Composable
-private fun RouteDialog(initial: RouteInfo, isNew: Boolean, onDismiss: () -> Unit, onSave: (RouteInfo) -> Unit) {
-    var r by remember { mutableStateOf(initial.copy(transport = initial.transport.ifBlank { "mpath" }, encryption = initial.encryption.ifBlank { "handshake" }, socket = initial.socket.ifBlank { "udp" })) }
-    var port by remember { mutableStateOf(initial.port.takeIf { it > 0 }?.toString().orEmpty()) }
-    val portValue = port.toIntOrNull()?.takeIf { it in 1..65535 }
-    val tcpWithoutTransport = r.socket == "tcp" && r.transport == "none"
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(if (isNew) Res.string.route_add_title else Res.string.route_edit_title)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun RouteDialog(initial: RouteInfo, onDismiss: () -> Unit, onSave: (RouteInfo) -> Unit) {
+    var r by remember { mutableStateOf(initial.copy(socket = initial.socket.ifBlank { "udp" })) }
+    var portHint by remember { mutableStateOf(initial.portHint.takeIf { it > 0 }?.toString().orEmpty()) }
+    var multiple by remember { mutableStateOf(initial.nameMultiple != null) }
+    var multipleInfo by remember { mutableStateOf(initial.nameMultiple ?: NameMultipleInfo()) }
+    val targetOk = r.target.contains(':') && r.target.substringAfterLast(':').toIntOrNull() != null
+    FullScreenDialog(
+        title = stringResource(if (initial.id.isBlank()) Res.string.route_add_title else Res.string.route_edit_title),
+        onDismiss = onDismiss,
+        actions = {
+            TextButton(enabled = r.id.isNotBlank() && targetOk, onClick = {
+                onSave(
+                    r.copy(
+                        portHint = portHint.toIntOrNull() ?: 0,
+                        nameMultiple = multipleInfo.takeIf { multiple },
+                    ),
+                )
+            }) { Text(stringResource(Res.string.action_save)) }
+        },
+    ) {
+        TextInput(r.id, { r = r.copy(id = it.trim()) }, stringResource(Res.string.route_id), mono = true)
+        TextInput(
+            r.target, { r = r.copy(target = it.trim()) }, stringResource(Res.string.route_target),
+            mono = true, isError = r.target.isNotBlank() && !targetOk,
+            supporting = stringResource(Res.string.route_target_hint),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DropdownField(
+                stringResource(Res.string.form_socket), r.socket, Choices.sockets, { r = r.copy(socket = it) },
+                Modifier.weight(0.6f),
+            )
+            TextInput(
+                portHint, { portHint = it.filter(Char::isDigit).take(5) }, stringResource(Res.string.route_port_hint),
+                Modifier.weight(0.4f), numeric = true,
+            )
+        }
+        TextInput(r.name, { r = r.copy(name = it) }, stringResource(Res.string.route_display_name))
+        SwitchRow(stringResource(Res.string.route_public), r.public, { r = r.copy(public = it) })
+        SwitchRow(
+            stringResource(Res.string.route_name_multiple), multiple, { multiple = it },
+            stringResource(Res.string.route_name_multiple_hint),
+        )
+        if (multiple) {
+            DropdownField(
+                stringResource(Res.string.route_name_strategy), multipleInfo.strategy.ifBlank { "concat" },
+                Choices.nameStrategies, { multipleInfo = multipleInfo.copy(strategy = it) },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextInput(
-                    r.id, { r = r.copy(id = it.trim()) }, stringResource(Res.string.route_id), mono = true,
+                    multipleInfo.delimiter, { multipleInfo = multipleInfo.copy(delimiter = it) },
+                    stringResource(Res.string.route_name_delimiter), Modifier.weight(0.6f),
                 )
-                TextInput(r.name, { r = r.copy(name = it) }, stringResource(Res.string.route_display_name))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextInput(
-                        r.address, { r = r.copy(address = it.trim()) }, stringResource(Res.string.route_destination_ip),
-                        Modifier.weight(0.65f), mono = true,
-                    )
-                    TextInput(
-                        port, { port = it.filter(Char::isDigit).take(5) }, stringResource(Res.string.route_port),
-                        Modifier.weight(0.35f), numeric = true,
-                    )
-                }
-                DropdownField(stringResource(Res.string.form_socket), r.socket, Choices.sockets, { r = r.copy(socket = it) })
-                DropdownField(
-                    stringResource(Res.string.form_transport), r.transport, Choices.transports, { r = r.copy(transport = it) },
+                TextInput(
+                    multipleInfo.priority.takeIf { it != 0 }?.toString().orEmpty(),
+                    { multipleInfo = multipleInfo.copy(priority = it.filter { c -> c.isDigit() || c == '-' }.take(4).toIntOrNull() ?: 0) },
+                    stringResource(Res.string.form_priority), Modifier.weight(0.4f), numeric = true,
                 )
-                DropdownField(
-                    stringResource(Res.string.form_encryption), r.encryption, Choices.encryptions, { r = r.copy(encryption = it) },
-                )
-                if (tcpWithoutTransport) ErrorBanner(stringResource(Res.string.route_tcp_needs_transport))
             }
-        },
-        confirmButton = {
-            Button(enabled = r.id.isNotBlank() && r.address.isNotBlank() && portValue != null && !tcpWithoutTransport,
-                onClick = { onSave(r.copy(port = portValue ?: 0)) }) { Text(stringResource(Res.string.action_save)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(Res.string.action_cancel)) } },
-    )
+            TextInput(
+                multipleInfo.override, { multipleInfo = multipleInfo.copy(override = it) },
+                stringResource(Res.string.route_name_override),
+            )
+        }
+    }
 }
+
+private fun formatOverrides(map: Map<String, String>): String =
+    map.entries.joinToString("\n") { "${it.key}=${it.value}" }
+
+private fun parseOverrides(text: String): Map<String, String> =
+    text.lines().mapNotNull { line ->
+        val idx = line.indexOf('=')
+        if (idx <= 0) return@mapNotNull null
+        val k = line.substring(0, idx).trim()
+        val v = line.substring(idx + 1).trim()
+        if (k.isNotEmpty() && v.isNotEmpty()) k to v else null
+    }.toMap()
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserDialog(initial: UserInfo, routes: List<RouteInfo>, onDismiss: () -> Unit, onSave: (UserInfo) -> Unit) {
     var u by remember { mutableStateOf(initial) }
-    var peers by remember { mutableStateOf(initial.peers.coerceAtLeast(1).toString()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(Res.string.user_title)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextInput(
-                    u.uuid, { u = u.copy(uuid = it.trim()) }, stringResource(Res.string.user_uuid),
-                    mono = true,
-                    trailing = {
-                        IconButton(onClick = { u = u.copy(uuid = newUuid()) }) {
-                            Icon(Icons.Default.Shuffle, stringResource(Res.string.action_generate))
-                        }
-                    },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DropdownField(
-                        stringResource(Res.string.provider_type), u.type.ifBlank { "relay" }, Choices.userTypes,
-                        { u = u.copy(type = it) }, Modifier.weight(0.6f),
-                    )
-                    TextInput(
-                        peers, { peers = it.filter(Char::isDigit).take(3) }, stringResource(Res.string.client_peers),
-                        Modifier.weight(0.4f), numeric = true,
-                    )
-                }
-                if (u.type == "p2p") SwitchRow(
-                    stringResource(Res.string.user_force_turn), u.forceturn, { u = u.copy(forceturn = it) },
-                )
-                FormSection(stringResource(Res.string.user_allowed_routes))
-                if (routes.isEmpty()) Text(stringResource(Res.string.user_add_routes_first), style = MaterialTheme.typography.bodySmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    routes.forEach { r ->
-                        val on = r.id in u.allowedRoutes
-                        FilterChip(selected = on, onClick = {
-                            u = u.copy(allowedRoutes = if (on) u.allowedRoutes - r.id else u.allowedRoutes + r.id)
-                        }, label = { Text(r.name.ifBlank { r.id }) })
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(enabled = u.uuid.isNotBlank() && (peers.toIntOrNull() ?: 0) >= 1, onClick = { onSave(u.copy(peers = peers.toInt())) }) {
+    var routeOverridesText by remember { mutableStateOf(formatOverrides(initial.routes?.overrides.orEmpty())) }
+    var serverId by remember { mutableStateOf("") }
+    var serverAllowed by remember { mutableStateOf("") }
+    var serverDisallowed by remember { mutableStateOf("") }
+    var serverOverrides by remember { mutableStateOf("") }
+    val access = u.routes ?: AccessInfo()
+    fun setRoutes(next: AccessInfo) = run { u = u.copy(routes = next) }
+    FullScreenDialog(
+        title = stringResource(Res.string.user_title),
+        onDismiss = onDismiss,
+        actions = {
+            TextButton(enabled = u.uuid.isNotBlank(), onClick = { onSave(u) }) {
                 Text(stringResource(Res.string.action_save))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(Res.string.action_cancel)) } },
-    )
-}
-
-/** Builds a client config for [user] from a running server's config, like `turnable config generate`. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ShareConfigDialog(vm: AppViewModel, user: UserInfo, routes: List<RouteInfo>, onDismiss: () -> Unit) {
-    val instances by vm.instances.collectAsStateWithLifecycle()
-    val servers = instances.filter { it.type == InstanceType.INSTANCE_TYPE_SERVER }
-    var server by remember { mutableStateOf<InstanceInfo?>(servers.firstOrNull()) }
-    val allowed = routes.filter { it.id in user.allowedRoutes }
-    var picked by remember { mutableStateOf(allowed.map { it.id }.toSet()) }
-    var result by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val copy = rememberCopier()
-    val selectPlaceholder = stringResource(Res.string.form_select_placeholder)
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(Res.string.share_title)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (servers.isEmpty()) ErrorBanner(stringResource(Res.string.share_start_server_error))
-                else DropdownField(
-                    stringResource(Res.string.share_server), server, servers, { server = it; result = null },
-                    describe = { it?.displayName ?: selectPlaceholder },
-                )
-                FormSection(stringResource(Res.string.share_routes))
-                if (allowed.isEmpty()) Text(stringResource(Res.string.share_no_routes), style = MaterialTheme.typography.bodySmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    allowed.forEach { r ->
-                        FilterChip(selected = r.id in picked, onClick = { picked = if (r.id in picked) picked - r.id else picked + r.id; result = null },
-                            label = { Text(r.name.ifBlank { r.id }) })
-                    }
+    ) {
+        TextInput(
+            u.uuid, { u = u.copy(uuid = it.trim()) }, stringResource(Res.string.user_uuid), mono = true,
+            trailing = {
+                IconButton(onClick = { u = u.copy(uuid = newUuid()) }) {
+                    Icon(Icons.Default.Shuffle, stringResource(Res.string.action_generate))
                 }
-                error?.let { ErrorBanner(it) }
-                result?.let {
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
-                        SelectionContainer { Text(it, fontFamily = MonoFamily, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp)) }
-                    }
+            },
+        )
+        FormSection(stringResource(Res.string.user_allowed_routes))
+        if (routes.isEmpty()) Text(stringResource(Res.string.user_add_routes_first), style = MaterialTheme.typography.bodySmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            routes.forEach { r ->
+                val state = when {
+                    r.id in access.disallowed -> -1
+                    r.id in access.allowed || r.public -> 1
+                    else -> 0
+                }
+                FilterChip(
+                    selected = state != 0, onClick = {
+                        setRoutes(
+                            when (state) {
+                                0 -> access.copy(allowed = access.allowed + r.id)
+                                1 -> access.copy(allowed = access.allowed - r.id, disallowed = access.disallowed + r.id)
+                                else -> access.copy(disallowed = access.disallowed - r.id)
+                            },
+                        )
+                    },
+                    label = { Text(r.name.ifBlank { r.id } + if (state == -1) " (never)" else "") },
+                )
+            }
+        }
+        Text(
+            stringResource(Res.string.user_routes_cycle_hint),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextInput(
+            routeOverridesText,
+            {
+                routeOverridesText = it
+                setRoutes(access.copy(overrides = parseOverrides(it)))
+            },
+            stringResource(Res.string.user_overrides),
+            mono = true, singleLine = false, minLines = 2,
+            supporting = stringResource(Res.string.user_overrides_hint),
+        )
+
+        FormSection(stringResource(Res.string.user_servers))
+        u.servers.forEachIndexed { i, s ->
+            val currentAccess = s.access ?: AccessInfo()
+            var sOverrides by remember(s.serverId, i) { mutableStateOf(formatOverrides(currentAccess.overrides)) }
+            SectionCard(title = s.serverId.ifBlank { stringResource(Res.string.user_default_server) }) {
+                TextInput(
+                    currentAccess.allowed.joinToString(", "), {
+                        val next = it.split(',').map { x -> x.trim() }.filter { x -> x.isNotEmpty() }
+                        u = u.copy(servers = u.servers.toMutableList().also { list -> list[i] = s.copy(access = currentAccess.copy(allowed = next)) })
+                    }, stringResource(Res.string.user_server_allowed),
+                    supporting = stringResource(Res.string.user_platform_ids_hint),
+                )
+                TextInput(
+                    currentAccess.disallowed.joinToString(", "), {
+                        val next = it.split(',').map { x -> x.trim() }.filter { x -> x.isNotEmpty() }
+                        u = u.copy(servers = u.servers.toMutableList().also { list -> list[i] = s.copy(access = currentAccess.copy(disallowed = next)) })
+                    }, stringResource(Res.string.user_server_disallowed),
+                )
+                TextInput(
+                    sOverrides, {
+                        sOverrides = it
+                        u = u.copy(servers = u.servers.toMutableList().also { list -> list[i] = s.copy(access = currentAccess.copy(overrides = parseOverrides(it))) })
+                    }, stringResource(Res.string.user_overrides),
+                    mono = true, singleLine = false, minLines = 2,
+                )
+                TextButton(onClick = { u = u.copy(servers = u.servers.filterIndexed { j, _ -> j != i }) }) {
+                    Text(stringResource(Res.string.action_remove))
                 }
             }
-        },
-        confirmButton = {
-            Button(enabled = server != null && picked.isNotEmpty(), onClick = {
-                val srv = server ?: return@Button
-                scope.launch {
-                    error = null
-                    val outcome = runCatching {
-                        val cfg = parseServerConfig(vm.request { getInstance(srv.id) }.getOrThrow().config)
-                            ?: error(getString(Res.string.share_could_not_read_config))
-                        val json = ConfigJson.encodeToString(
-                            ru.theairblow.turnable.config.ClientConfig.serializer(),
-                            generateClientConfig(cfg, user, allowed.filter { it.id in picked }),
-                        )
-                        vm.request { convertClientConfig(json) }.getOrThrow()
-                    }
-                    outcome.onSuccess { result = it; copy(it, getString(Res.string.share_client_link_label)) }
-                        .onFailure { error = it.message }
-                }
-            }) {
-                Text(
-                    stringResource(
-                        if (result == null) Res.string.share_generate_copy else Res.string.share_copy_again,
+        }
+        TextInput(
+            serverId, { serverId = it.trim() }, stringResource(Res.string.user_server_id), mono = true,
+            supporting = stringResource(Res.string.user_server_id_hint),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextInput(serverAllowed, { serverAllowed = it }, stringResource(Res.string.user_server_allowed), Modifier.weight(1f))
+            TextInput(serverDisallowed, { serverDisallowed = it }, stringResource(Res.string.user_server_disallowed), Modifier.weight(1f))
+        }
+        TextInput(
+            serverOverrides, { serverOverrides = it }, stringResource(Res.string.user_overrides),
+            mono = true, singleLine = false, minLines = 2,
+        )
+        TextButton(
+            enabled = u.servers.none { it.serverId == serverId } &&
+                (serverId.isNotBlank() || serverAllowed.isNotBlank() || serverDisallowed.isNotBlank() || serverOverrides.isNotBlank()),
+            onClick = {
+                fun ids(text: String) = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                u = u.copy(
+                    servers = u.servers + ServerAccessInfo(
+                        serverId, AccessInfo(ids(serverAllowed), ids(serverDisallowed), parseOverrides(serverOverrides)),
                     ),
                 )
+                serverId = ""; serverAllowed = ""; serverDisallowed = ""; serverOverrides = ""
+            },
+        ) { Text(stringResource(Res.string.user_add_server)) }
+    }
+}
+
+/** Builds a client config for [user] through the service, like `turnable config generate`. */
+@Composable
+private fun ShareConfigDialog(vm: AppViewModel, user: UserInfo, onDismiss: () -> Unit) {
+    var config by remember { mutableStateOf("") }
+    var routeIds by remember { mutableStateOf("") }
+    var serverIds by remember { mutableStateOf("") }
+    var json by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val copy = rememberCopier()
+    val scope = rememberCoroutineScope()
+
+    fun generateAndCopy() = scope.launch {
+        busy = true; error = null
+        fun ids(text: String) = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        vm.generateClientConfig(user.uuid, ids(routeIds), ids(serverIds), json)
+            .onSuccess {
+                config = it
+                copy(it, getString(Res.string.share_client_link_label))
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(Res.string.action_close)) } },
-    )
+            .onFailure { error = it.message }
+        busy = false
+    }
+
+    FullScreenDialog(
+        title = stringResource(Res.string.share_title),
+        onDismiss = onDismiss,
+        busy = busy,
+    ) {
+        Text(user.uuid, fontFamily = MonoFamily, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextInput(routeIds, { routeIds = it; config = "" }, stringResource(Res.string.tools_route_ids), Modifier.weight(1f))
+            TextInput(serverIds, { serverIds = it; config = "" }, stringResource(Res.string.tools_server_ids), Modifier.weight(1f))
+        }
+        SwitchRow(
+            stringResource(Res.string.share_as_json), json, { json = it; config = "" },
+            stringResource(Res.string.share_as_json_hint),
+        )
+        error?.let { ErrorBanner(it) { error = null } }
+        Button(
+            enabled = !busy,
+            onClick = {
+                if (config.isBlank()) generateAndCopy()
+                else scope.launch { copy(config, getString(Res.string.share_client_link_label)) }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(if (config.isBlank()) Res.string.share_generate_copy else Res.string.share_copy_again))
+        }
+        if (config.isNotBlank()) Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
+            SelectionContainer {
+                Text(
+                    config, fontFamily = MonoFamily, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                )
+            }
+        }
+    }
 }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -57,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -81,14 +83,18 @@ import ru.theairblow.turnable.ui.components.SectionCard
 import ru.theairblow.turnable.ui.components.StatusBadge
 import ru.theairblow.turnable.ui.components.CustomCoreRow
 import ru.theairblow.turnable.ui.components.SwitchRow
+import ru.theairblow.turnable.proto.isClient
 import ru.theairblow.turnable.service.MIN_CORE_VERSION
 import ru.theairblow.turnable.ui.components.StatusKind
 import ru.theairblow.turnable.ui.components.TextInput
+import ru.theairblow.turnable.ui.components.avoidSnackbar
 import ru.theairblow.turnable.ui.components.rememberCopier
 import ru.theairblow.turnable.ui.theme.MonoFamily
 import ru.theairblow.turnable.ui.theme.TurnableTheme
 import ru.theairblow.turnable.viewmodel.AppViewModel
 import ru.theairblow.turnable.viewmodel.ConnectionState
+import ru.theairblow.turnable.viewmodel.LOG_LEVELS
+import ru.theairblow.turnable.viewmodel.LOG_LEVEL_FLAG
 import turnable.composeapp.generated.resources.*
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
@@ -98,6 +104,7 @@ private sealed interface ServicePane {
     data class Detail(val id: String) : ServicePane
     data class Edit(val id: String) : ServicePane
     data class Logs(val id: String) : ServicePane
+    data class Tools(val id: String) : ServicePane
 }
 
 /** Status of a saved service as seen from the app. */
@@ -138,6 +145,7 @@ fun ServicesScreen(vm: AppViewModel) {
             is ServicePane.Detail -> p.id
             is ServicePane.Edit -> p.id
             is ServicePane.Logs -> p.id
+            is ServicePane.Tools -> p.id
             else -> null
         }
         if (id != null && prefs.services.none { it.id == id }) pane = null
@@ -149,6 +157,7 @@ fun ServicesScreen(vm: AppViewModel) {
             pane = when (val p = pane) {
                 is ServicePane.Edit -> ServicePane.Detail(p.id)
                 is ServicePane.Logs -> ServicePane.Detail(p.id)
+                is ServicePane.Tools -> ServicePane.Detail(p.id)
                 else -> null
             }
         },
@@ -156,6 +165,7 @@ fun ServicesScreen(vm: AppViewModel) {
             when (it) {
                 is ServicePane.Edit -> ServicePane.Detail(it.id)
                 is ServicePane.Logs -> ServicePane.Detail(it.id)
+                is ServicePane.Tools -> ServicePane.Detail(it.id)
                 else -> null
             }
         },
@@ -189,6 +199,7 @@ fun ServicesScreen(vm: AppViewModel) {
                     onBack = { pane = null },
                     onEdit = { pane = ServicePane.Edit(svc.id) },
                     onLogs = { pane = ServicePane.Logs(svc.id) },
+                    onTools = { pane = ServicePane.Tools(svc.id) },
                     onDeleted = { pane = null },
                 )
             }
@@ -196,8 +207,12 @@ fun ServicesScreen(vm: AppViewModel) {
                 val svc = prefs.services.firstOrNull { it.id == p.id }
                 LogsPane(
                     vm, title = stringResource(Res.string.services_service_logs), onBack = { pane = ServicePane.Detail(p.id) },
-                    verbose = svc?.verbose.takeIf { svc?.type == ServiceType.LOCAL },
+                    verbose = (svc?.effectiveLogLevel == "debug").takeIf { svc?.type == ServiceType.LOCAL },
                 )
+            }
+            is ServicePane.Tools -> {
+                val svc = prefs.services.firstOrNull { it.id == p.id }
+                ToolsPane(vm, subtitle = svc?.name, onBack = { pane = ServicePane.Detail(p.id) })
             }
         }
     }
@@ -219,6 +234,7 @@ private fun ServiceList(
             ExtendedFloatingActionButton(
                 onClick = onAdd, icon = { Icon(Icons.Default.Add, null) },
                 text = { Text(stringResource(Res.string.services_add)) },
+                modifier = Modifier.avoidSnackbar(),
             )
         },
     ) { padding ->
@@ -239,7 +255,7 @@ private fun ServiceList(
                 val status = rememberServiceStatus(vm, svc)
                 ListCard(
                     title = svc.name,
-                    subtitle = svc.displaySubtitle(),
+                    subtitle = rememberServiceSubtitle(vm, svc),
                     selected = svc.id == selectedId,
                     onClick = { onOpen(svc) },
                     leading = { IconTile(if (svc.type == ServiceType.LOCAL) Icons.Default.PhoneAndroid else Icons.Default.Cloud) },
@@ -260,8 +276,10 @@ private fun ServiceDetail(
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onLogs: () -> Unit,
+    onTools: () -> Unit,
     onDeleted: () -> Unit,
 ) {
+    val prefs by vm.prefsData.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val running by vm.localRunning.collectAsStateWithLifecycle()
     val starting by vm.localStarting.collectAsStateWithLifecycle()
@@ -282,7 +300,7 @@ private fun ServiceDetail(
 
     Scaffold(
         topBar = {
-            PaneTopBar(svc.name, svc.displaySubtitle(), onBack = onBack) {
+            PaneTopBar(svc.name, rememberServiceSubtitle(vm, svc), onBack = onBack) {
                 IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, stringResource(Res.string.action_edit)) }
                 IconButton(onClick = { confirmDelete = true }) {
                     Icon(Icons.Default.Delete, stringResource(Res.string.action_remove), tint = MaterialTheme.colorScheme.error)
@@ -320,11 +338,12 @@ private fun ServiceDetail(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val servers = instances.count { !it.isClient }
                         val clients = instances.count { it.isClient }
-                        val counts = listOf(
-                            pluralStringResource(Res.plurals.service_counts_servers, servers, servers),
-                            pluralStringResource(Res.plurals.service_counts_clients, clients, clients),
-                            pluralStringResource(Res.plurals.service_counts_providers, providers.size, providers.size),
-                        ).joinToString(" · ")
+                        val showServerCounts = prefs.serverManagement || servers > 0 || providers.isNotEmpty()
+                        val counts = buildList {
+                            if (showServerCounts) add(pluralStringResource(Res.plurals.service_counts_servers, servers, servers))
+                            add(pluralStringResource(Res.plurals.service_counts_clients, clients, clients))
+                            if (showServerCounts) add(pluralStringResource(Res.plurals.service_counts_providers, providers.size, providers.size))
+                        }.joinToString(" · ")
                         Text(
                             counts,
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -364,20 +383,10 @@ private fun ServiceDetail(
 
             SectionCard(title = stringResource(Res.string.service_details)) {
                 if (isLocal) {
+                    val reported by vm.serviceVersion.collectAsStateWithLifecycle()
                     InfoRow(
                         stringResource(Res.string.service_version),
-                        if (svc.customCorePath.isNotBlank()) stringResource(Res.string.service_custom_core) else coreVersion,
-                    )
-                    InfoRow(
-                        stringResource(Res.string.service_captcha),
-                        stringResource(
-                            if (svc.forceManualCaptcha) Res.string.service_captcha_always_manual
-                            else Res.string.service_captcha_automatic,
-                        ),
-                    )
-                    InfoRow(
-                        stringResource(Res.string.service_logging),
-                        stringResource(if (svc.verbose) Res.string.service_logging_verbose else Res.string.service_logging_normal),
+                        reported ?: coreVersion.takeIf { svc.customCorePath.isBlank() } ?: stringResource(Res.string.tools_unknown),
                     )
                     InfoRow(stringResource(Res.string.service_socket), vm.localSocketPath(svc.id), mono = true, copyable = true)
                 } else {
@@ -406,7 +415,7 @@ private fun ServiceDetail(
                     stringResource(Res.string.service_authorize_hint),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(onClick = { copy(svc.clientPubKeyB64, publicKeyLabel) }) {
+                OutlinedButton(onClick = { copy(svc.clientPubKeyB64, publicKeyLabel) }, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                     Text(stringResource(Res.string.service_copy_public_key))
                 }
@@ -417,7 +426,11 @@ private fun ServiceDetail(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onLogs, enabled = connected, modifier = Modifier.weight(1f)) {
                     Icon(Icons.AutoMirrored.Filled.Article, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                    Text(stringResource(Res.string.service_live_logs))
+                    Text(stringResource(Res.string.service_live_logs), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(onClick = onTools, enabled = connected, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Build, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                    Text(stringResource(Res.string.tools_title), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -485,8 +498,6 @@ private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () 
     var serverKey by remember { mutableStateOf(existing?.serverPubKeyB64 ?: "") }
     var version by remember { mutableStateOf(existing?.version ?: "") }
     var customCore by remember { mutableStateOf(existing?.customCorePath ?: "") }
-    var forceManual by remember { mutableStateOf(existing?.forceManualCaptcha ?: false) }
-    var verbose by remember { mutableStateOf(existing?.verbose ?: false) }
     var versions by remember { mutableStateOf<List<String>>(emptyList()) }
     var versionsError by remember { mutableStateOf<String?>(null) }
     var loadingVersions by remember { mutableStateOf(false) }
@@ -525,7 +536,11 @@ private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () 
                     val id = existing?.id ?: Random.nextLong().toULong().toString(16)
                     onSave(
                         when (type) {
-                            ServiceType.LOCAL -> ServiceConfig(id, name.trim(), ServiceType.LOCAL, version = version.trim(), customCorePath = customCore, forceManualCaptcha = forceManual, verbose = verbose)
+                            ServiceType.LOCAL -> ServiceConfig(
+                                id, name.trim(), ServiceType.LOCAL,
+                                version = version.trim(), customCorePath = customCore,
+                                verbose = existing?.verbose ?: false, logLevel = existing?.logLevel ?: "",
+                            )
                             ServiceType.REMOTE -> ServiceConfig(
                                 id, name.trim(), ServiceType.REMOTE, host = host.trim(), port = portValue ?: 0,
                                 clientPubKeyB64 = pubKey.trim(), clientPrivKeyB64 = privKey.trim(), serverPubKeyB64 = serverKey.trim(),
@@ -588,13 +603,6 @@ private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () 
                 )
                 if (customCore.isNotBlank()) InfoRow(stringResource(Res.string.service_core_file), customCore, mono = true)
                 CustomCoreRow(existing?.id ?: "new", customCore, { customCore = it })
-                FormSection(stringResource(Res.string.service_captcha_section))
-                SwitchRow(
-                    stringResource(Res.string.service_force_manual), forceManual, { forceManual = it },
-                    stringResource(Res.string.service_force_manual_hint),
-                )
-                FormSection(stringResource(Res.string.service_logging))
-                SwitchRow(stringResource(Res.string.service_verbose), verbose, { verbose = it }, stringResource(Res.string.service_verbose_hint))
             } else {
                 FormSection(stringResource(Res.string.service_address_section))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -610,11 +618,14 @@ private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () 
                     stringResource(Res.string.service_auth_hint),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = {
-                        val (pub, priv) = generateServiceKeyPair()
-                        pubKey = Base64.encode(pub); privKey = Base64.encode(priv)
-                    }) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            val (pub, priv) = generateServiceKeyPair()
+                            pubKey = Base64.encode(pub); privKey = Base64.encode(priv)
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Icon(Icons.Default.Key, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                         Text(stringResource(Res.string.service_generate_key_pair))
                     }

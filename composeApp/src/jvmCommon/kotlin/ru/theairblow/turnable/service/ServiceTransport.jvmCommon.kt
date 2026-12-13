@@ -54,7 +54,7 @@ internal class RawSocket(val input: InputStream, val output: OutputStream, priva
     override fun close() = closeable.close()
 }
 
-actual fun openServiceConnection(endpoint: ServiceEndpoint, keys: ClientKeys?, serverKey: ByteArray?): FrameConnection {
+actual fun openServiceConnection(endpoint: ServiceEndpoint, keys: ClientKeys?, serverKey: ByteArray?): ServiceHandshake {
     val raw = when (endpoint) {
         is ServiceEndpoint.Unix -> openUnixSocket(endpoint.path)
         is ServiceEndpoint.Tcp -> Socket().run {
@@ -77,7 +77,7 @@ actual fun openServiceConnection(endpoint: ServiceEndpoint, keys: ClientKeys?, s
         }
         if (!hello.authRequired) {
             check(serverKey == null || serverKey.isEmpty()) { "The service does not use encryption, but a server key is pinned" }
-            return plain
+            return ServiceHandshake(plain, hello.appVersion)
         }
 
         require(keys != null && keys.publicKey.isNotEmpty() && keys.privateKey.isNotEmpty()) {
@@ -96,7 +96,7 @@ actual fun openServiceConnection(endpoint: ServiceEndpoint, keys: ClientKeys?, s
             throw IllegalStateException("The service closed the connection. Is this app's key in its allowed_keys?", e)
         }
         val serverSecret = MLKEMExtractor(privateKeyFromSeed(keys.privateKey)).extractSecret(auth.ciphertext)
-        return EncryptedFrameConnection(raw, clientSecret.secret + serverSecret)
+        return ServiceHandshake(EncryptedFrameConnection(raw, clientSecret.secret + serverSecret), hello.appVersion)
     } catch (e: Throwable) {
         raw.close()
         throw e

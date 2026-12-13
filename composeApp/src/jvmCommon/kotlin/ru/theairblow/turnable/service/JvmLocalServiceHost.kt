@@ -24,7 +24,7 @@ private const val OUTPUT_TAIL_BYTES = 16 * 1024L
 private const val MAX_SOCKET_PATH_BYTES = 100
 private val ansiEscape = Regex("\u001B\\[[0-9;]*m")
 
-private val json = Json { ignoreUnknownKeys = true }
+private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 private val versionOrder = Comparator<String> { a, b -> compareVersions(b, a) }
 
@@ -32,7 +32,7 @@ private val versionOrder = Comparator<String> { a, b -> compareVersions(b, a) }
 
 @Serializable private data class ServiceJson(
     @SerialName("unix_socket") val unixSocket: String,
-    @SerialName("persist_dir") val persistDir: String,
+    val persist: Boolean,
 )
 
 /**
@@ -76,7 +76,7 @@ open class JvmLocalServiceHost(private val baseDir: File, private val assetName:
     private fun serviceDir(id: String) = File(baseDir, "services/$id")
     private fun outputFile(id: String) = File(serviceDir(id), "output.log")
 
-    override suspend fun start(id: String, version: String, env: Map<String, String>, customBinary: String, verbose: Boolean) = withContext(Dispatchers.IO) {
+    override suspend fun start(id: String, version: String, env: Map<String, String>, customBinary: String, logLevel: String) = withContext(Dispatchers.IO) {
         stop(id)
         val binary = if (customBinary.isBlank()) ensureBinary(version) else File(customBinary).also {
             if (!it.isFile) throw IOException("Custom core not found: $customBinary")
@@ -85,11 +85,20 @@ open class JvmLocalServiceHost(private val baseDir: File, private val assetName:
         val socket = File(socketPath(id)).also { it.parentFile?.mkdirs(); it.delete() } // drop a stale socket
         val dir = serviceDir(id).also { it.mkdirs() }
         val config = File(dir, "service.json")
-        val persist = File(dir, "data").also { it.mkdirs() }
-        config.writeText(json.encodeToString(ServiceJson.serializer(), ServiceJson(socket.absolutePath, persist.absolutePath)))
+        val data = File(dir, "data").also { it.mkdirs() }
+        migrateLegacyState(id, data)
+        config.writeText(json.encodeToString(ServiceJson.serializer(), ServiceJson(socket.absolutePath, persist = true)))
 
+        val level = logLevel.takeIf { it in setOf("debug", "info", "warn", "error") } ?: "info"
         // Output goes to a file: an undrained pipe would eventually block the service on write
-        val process = ProcessBuilder(listOfNotNull(binary.absolutePath, "service", "server", "-c", config.absolutePath, "-V".takeIf { verbose }))
+        val process = ProcessBuilder(
+            listOf(
+                binary.absolutePath, "service", "server", "-c", config.absolutePath,
+                "-f", "data_path=${data.absolutePath}",
+                "-f", "vk.managed_mode=true",
+                "-f", "logging.min_level=$level",
+            ),
+        )
             .directory(dir)
             .redirectErrorStream(true)
             .redirectOutput(outputFile(id))
@@ -108,6 +117,23 @@ open class JvmLocalServiceHost(private val baseDir: File, private val assetName:
             }
             delay(100); waited += 100
         }
+    }
+
+    /**
+     * Copies state an earlier build left in the service's default data directory into this service's own one.
+     * Runs once: a service whose state directory already exists is left alone.
+     */
+    private fun migrateLegacyState(id: String, data: File) {
+        val target = File(data, "service")
+        if (target.exists()) return
+        val home = System.getProperty("user.home") ?: return
+        val candidates = listOfNotNull(
+            File(serviceDir(id), ".turnable/service"),
+            File(home, ".config/turnable/service"),
+            File(home, ".turnable/service"),
+        )
+        val legacy = candidates.firstOrNull { it.isDirectory && it.list()?.isNotEmpty() == true } ?: return
+        runCatching { legacy.copyRecursively(target, overwrite = true) }
     }
 
     private fun watchExit(id: String, process: Process) {

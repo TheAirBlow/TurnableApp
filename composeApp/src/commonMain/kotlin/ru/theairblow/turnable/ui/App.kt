@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Inventory2
@@ -50,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -57,6 +60,7 @@ import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import ru.theairblow.turnable.data.ThemeMode
 import ru.theairblow.turnable.ui.components.LocalNotifier
+import ru.theairblow.turnable.ui.components.LocalSnackbarVisible
 import ru.theairblow.turnable.ui.screens.CaptchaScreen
 import ru.theairblow.turnable.ui.screens.ClientsScreen
 import ru.theairblow.turnable.ui.screens.ServersScreen
@@ -67,18 +71,20 @@ import ru.theairblow.turnable.ui.util.paneTransition
 import ru.theairblow.turnable.ui.screens.ProvidersScreen
 import ru.theairblow.turnable.ui.screens.ServicesScreen
 import ru.theairblow.turnable.ui.screens.SettingsScreen
+import ru.theairblow.turnable.ui.screens.ToolsScreen
 import ru.theairblow.turnable.ui.theme.TurnableTheme
 import ru.theairblow.turnable.viewmodel.AppViewModel
 import turnable.composeapp.generated.resources.*
 
 enum class AppTab(
     val label: StringResource, val icon: ImageVector, val selectedIcon: ImageVector,
-    val advancedOnly: Boolean = false, val plainOnly: Boolean = false,
+    val advancedOnly: Boolean = false, val serverOnly: Boolean = false, val plainOnly: Boolean = false,
 ) {
     CLIENTS(Res.string.tab_clients, Icons.Outlined.SettingsEthernet, Icons.Filled.SettingsEthernet),
     SERVICES(Res.string.tab_services, Icons.Outlined.Hub, Icons.Filled.Hub, advancedOnly = true),
-    SERVERS(Res.string.tab_servers, Icons.Outlined.Dns, Icons.Filled.Dns, advancedOnly = true),
-    PROVIDERS(Res.string.tab_providers, Icons.Outlined.Inventory2, Icons.Filled.Inventory2, advancedOnly = true),
+    SERVERS(Res.string.tab_servers, Icons.Outlined.Dns, Icons.Filled.Dns, serverOnly = true),
+    PROVIDERS(Res.string.tab_providers, Icons.Outlined.Inventory2, Icons.Filled.Inventory2, serverOnly = true),
+    TOOLS(Res.string.tab_tools, Icons.Outlined.Build, Icons.Filled.Build, plainOnly = true),
     LOGS(Res.string.tab_logs, Icons.AutoMirrored.Outlined.Article, Icons.AutoMirrored.Filled.Article, plainOnly = true),
     SETTINGS(Res.string.tab_settings, Icons.Outlined.Settings, Icons.Filled.Settings),
 }
@@ -91,7 +97,14 @@ fun App(viewModel: AppViewModel) {
         ThemeMode.LIGHT -> false
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
-    val tabs = AppTab.entries.filter { if (prefs.advancedMode) !it.plainOnly else !it.advancedOnly }
+    val tabs = AppTab.entries.filter {
+        when {
+            it.serverOnly -> prefs.advancedMode && prefs.serverManagement
+            it.advancedOnly -> prefs.advancedMode
+            it.plainOnly -> !prefs.advancedMode
+            else -> true
+        }
+    }
     var selected by rememberSaveable { mutableStateOf(AppTab.CLIENTS) }
     // Turning advanced mode off while on one of its tabs falls back to the client list
     val tab = selected.takeIf { it in tabs } ?: AppTab.CLIENTS
@@ -104,7 +117,10 @@ fun App(viewModel: AppViewModel) {
     LaunchedEffect(viewModel) { viewModel.messages.collect(notify) }
 
     TurnableTheme(dark) {
-        CompositionLocalProvider(LocalNotifier provides notify) {
+        CompositionLocalProvider(
+            LocalNotifier provides notify,
+            LocalSnackbarVisible provides (snackbar.currentSnackbarData != null),
+        ) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 720.dp
                 val content: @Composable (Modifier) -> Unit = { modifier ->
@@ -113,8 +129,7 @@ fun App(viewModel: AppViewModel) {
                     }
                 }
                 if (wide) {
-                    // Lifted so snackbars don't cover the panes' floating action buttons
-                    Scaffold(snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = 88.dp)) }) { padding ->
+                    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
                         Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                             NavigationRail(Modifier.fillMaxHeight(), containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                                 Spacer(Modifier.height(12.dp))
@@ -138,7 +153,7 @@ fun App(viewModel: AppViewModel) {
                                     NavigationBarItem(
                                         selected = tab == t, onClick = { selected = t },
                                         icon = { Icon(if (tab == t) t.selectedIcon else t.icon, null) },
-                                        label = { Text(stringResource(t.label), maxLines = 1) },
+                                        label = { Text(stringResource(t.label), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                     )
                                 }
                             }
@@ -171,6 +186,7 @@ private fun TabContent(tab: AppTab, vm: AppViewModel, openServices: () -> Unit) 
     AppTab.SERVERS -> ServersScreen(vm, openServices)
     AppTab.CLIENTS -> ClientsScreen(vm, openServices)
     AppTab.PROVIDERS -> ProvidersScreen(vm, openServices)
+    AppTab.TOOLS -> ToolsScreen(vm, openServices)
     AppTab.LOGS -> LogsScreen(vm)
     AppTab.SETTINGS -> SettingsScreen(vm)
 }

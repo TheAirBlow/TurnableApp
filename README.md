@@ -5,13 +5,16 @@ Turnable App is the Android and desktop client for [Turnable](https://github.com
 > The app controls a Turnable core, it does not replace one. A local service downloads the matching core release from GitHub on first start, and a remote service has to be running already.
 
 ## Features
-1. Clients grouped by subscription, with usage, expiry, announcements and support links
-2. Plain client mode by default, with services, servers and providers behind an advanced switch
-3. Local services that download and run Turnable releases, or any custom core binary
-4. English and Russian UI that follows the system language
+1. Clients grouped by group and subscription, with usage, expiry, announcements and support links
+2. Subscriptions fetched and refreshed by the core, including several connections per subscription
+3. Platform management: order the platforms a client tries, keep excluded ones out, and new ones still land at the end
+4. VK accounts managed from the app, with a login page on Android and a cookie paste everywhere else
+5. Plain client mode by default, with services, servers, providers and tools behind an advanced switch
+6. Local services that download and run Turnable releases, or any custom core binary
+7. English and Russian UI that follows the system language
 
 ## How it works
-The app is a controller. The Turnable core does the tunneling, either as a service process on the same device or as a service reached over the network. Both use service protocol v3.
+The app is a controller. The Turnable core does the tunneling, either as a service process on the same device or as a service reached over the network. Both use service protocol v4.
 
 ```mermaid
 flowchart LR
@@ -29,7 +32,7 @@ On first launch the app creates the `local` service. When a service enables auth
 Desktop data lives in `~/.turnable`, or in `$TURNABLE_HOME` when set. On Android it stays in the app's private storage. Setting up the core itself, including service keys and server configs, is covered in the [Turnable documentation](https://github.com/TheAirBlow/Turnable/tree/main/docs).
 
 ## Requirements
-- Turnable v0.8.4 or newer for local services. A custom core binary skips this check.
+- Turnable v0.10.4 or newer for local services. A custom core binary skips this check.
 - Internet access on first start, to download the core.
 - For remote services, a reachable service address.
 
@@ -48,12 +51,13 @@ Set `TURNABLE_BIN` to a Turnable binary to also run the interop tests against a 
 
 ## Setup
 1. Install the app from the releases page, or build it from source.
-2. Open the Clients tab and add a subscription URL from your provider, or paste a `turnable://` link. The add menu has both.
-3. Start the clients you need. Point your VPN or proxy client at the listen address shown for each one.
+2. Add a VK account in the VK tab. On Android the app opens the VK login page and takes the cookie itself; elsewhere it walks you through copying the `p` cookie out of DevTools.
+3. Open the Clients tab and add a subscription URL from your provider, or paste a `turnable://` link. The add menu has both.
+4. Start the clients you need. Point your VPN or proxy client at the listen address shown for each one; those addresses survive subscription updates.
 
 ## Limitations
 - There is no iOS app.
-- Desktop has no embedded browser for captchas, so they are solved in the system browser with the service's userscript.
+- Desktop has no embedded browser, so VK login is a cookie paste there.
 - The client forms cover relay and direct connections. P2P is not offered yet, the core lists it as work in progress.
 
 ## Credits

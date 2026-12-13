@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -75,19 +76,21 @@ import org.jetbrains.compose.resources.stringResource
 import ru.theairblow.turnable.config.splitConfigs
 import ru.theairblow.turnable.platform.CaptchaRequest
 import ru.theairblow.turnable.proto.GetInstanceResponse
+import ru.theairblow.turnable.proto.GroupInfo
 import ru.theairblow.turnable.proto.InstanceInfo
+import ru.theairblow.turnable.proto.displayName
+import ru.theairblow.turnable.proto.isClient
+import ru.theairblow.turnable.proto.isRunning
 import ru.theairblow.turnable.proto.InstanceStatus
-import ru.theairblow.turnable.proto.InstanceType
-import ru.theairblow.turnable.subscription.Subscription
 import ru.theairblow.turnable.ui.components.AdaptiveListDetail
 import ru.theairblow.turnable.ui.components.AppUpdateBanner
 import ru.theairblow.turnable.ui.components.CoreUpdateBanner
 import ru.theairblow.turnable.ui.components.EmptyState
-import ru.theairblow.turnable.ui.components.IconTile
-import ru.theairblow.turnable.ui.components.ListCard
 import ru.theairblow.turnable.ui.components.PaneTopBar
 import ru.theairblow.turnable.ui.components.StatusDot
 import ru.theairblow.turnable.ui.components.StatusKind
+import ru.theairblow.turnable.ui.components.ListCard
+import ru.theairblow.turnable.ui.components.avoidSnackbar
 import ru.theairblow.turnable.ui.components.rememberClipboardReader
 import ru.theairblow.turnable.ui.util.formatBytes
 import ru.theairblow.turnable.ui.util.formatDuration
@@ -103,40 +106,23 @@ private sealed interface ClientPane {
     data class Edit(val id: String, val details: GetInstanceResponse) : ClientPane
 }
 
-/** Clients of one subscription, or the ones that belong to none when [subscription] is null. */
-private class ClientGroup(val subscription: Subscription?, val clients: List<InstanceInfo>) {
-    val id: String get() = subscription?.id ?: "other"
-}
-
-private fun groupClients(clients: List<InstanceInfo>, subscriptions: List<Subscription>): List<ClientGroup> {
-    val owner = subscriptions.flatMap { s -> s.entries.map { it.instanceId to s.id } }.toMap()
-    val groups = subscriptions.map { s -> ClientGroup(s, clients.filter { owner[it.id] == s.id }) }
-    val loose = clients.filter { it.id !in owner }
-    return groups + listOfNotNull(ClientGroup(null, loose).takeIf { loose.isNotEmpty() })
-}
-
 /** Rows of a stack join into one block with small gaps; only the outer corners of the block are fully round. */
 @Composable
 private fun stackShape(first: Boolean, last: Boolean): Shape {
-    val outer = MaterialTheme.shapes.large.topStart
-    val inner = CornerSize(6.dp)
+    val radius = 18.dp
+    val small = 4.dp
     return RoundedCornerShape(
-        topStart = if (first) outer else inner, topEnd = if (first) outer else inner,
-        bottomEnd = if (last) outer else inner, bottomStart = if (last) outer else inner,
+        topStart = CornerSize(if (first) radius else small),
+        topEnd = CornerSize(if (first) radius else small),
+        bottomStart = CornerSize(if (last) radius else small),
+        bottomEnd = CornerSize(if (last) radius else small),
     )
 }
 
-private val InstanceInfo.isRunning: Boolean
-    get() = status == InstanceStatus.INSTANCE_STATUS_STARTED || status == InstanceStatus.INSTANCE_STATUS_STARTING
-
-/**
- * The client list: subscriptions show up as groups, and any number of clients can be connected at once,
- * each on its own local port.
- */
 @Composable
 fun ClientsScreen(vm: AppViewModel, openServices: () -> Unit) {
     val all by vm.instances.collectAsStateWithLifecycle()
-    val clients = all.filter { it.type == InstanceType.INSTANCE_TYPE_CLIENT }
+    val clients = remember(all) { all.filter { it.isClient } }
     var pane by remember { mutableStateOf<ClientPane?>(null) }
 
     ConnectionGate(vm, openServices) {
@@ -150,8 +136,10 @@ fun ClientsScreen(vm: AppViewModel, openServices: () -> Unit) {
                 }
             },
             list = {
-                ClientList(vm, clients, selectedId = (pane as? ClientPane.Detail)?.id,
-                    onOpen = { pane = ClientPane.Detail(it.id) }, onCreate = { pane = ClientPane.Create })
+                ClientList(
+                    vm, clients, selectedId = (pane as? ClientPane.Detail)?.id,
+                    onOpen = { pane = ClientPane.Detail(it.id) }, onCreate = { pane = ClientPane.Create },
+                )
             },
             placeholder = { EmptyState(Icons.Default.SettingsEthernet, stringResource(Res.string.clients_select)) },
             parent = { if (it is ClientPane.Edit) ClientPane.Detail(it.id) else if (it is ClientPane.Logs) ClientPane.Detail(it.id) else null },
@@ -184,10 +172,10 @@ fun ClientsScreen(vm: AppViewModel, openServices: () -> Unit) {
 @Composable
 private fun ClientList(vm: AppViewModel, clients: List<InstanceInfo>, selectedId: String?, onOpen: (InstanceInfo) -> Unit, onCreate: () -> Unit) {
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
-    val listen by vm.clientListen.collectAsStateWithLifecycle()
     val prefs by vm.prefsData.collectAsStateWithLifecycle()
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
+    val groups by vm.groups.collectAsStateWithLifecycle()
     val captchas by vm.captchas.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
     val appUpdate by vm.appUpdate.collectAsStateWithLifecycle()
@@ -204,28 +192,41 @@ private fun ClientList(vm: AppViewModel, clients: List<InstanceInfo>, selectedId
             update?.let { CoreUpdateBanner(it, installing, download, shownAppUpdate != null, vm::applyUpdate, vm::dismissUpdate) }
         }
     }
-    val serviceId = (connection as? ConnectionState.Connected)?.serviceId
-    val groups = groupClients(clients, prefs.subscriptions.filter { it.serviceId == serviceId })
-    val grouped = groups.any { it.subscription != null }
+    val grouped = groups.isNotEmpty()
+    val ungrouped = remember(clients, groups) { vm.ungroupedClients() }
     var collapsed by remember { mutableStateOf(emptySet<String>()) }
     var addMenu by remember { mutableStateOf(false) }
-    var addingSubscription by remember { mutableStateOf<String?>(null) }
-    var editing by remember { mutableStateOf<Subscription?>(null) }
-    var removing by remember { mutableStateOf<Subscription?>(null) }
-    val updating = syncing.isNotEmpty()
+    var importing by remember { mutableStateOf(false) }
+    var showGroupDialog by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<GroupInfo?>(null) }
+    var removing by remember { mutableStateOf<GroupInfo?>(null) }
+    val updating = syncing.isNotEmpty() || importing
+    val subscriptionGroups = groups.filter { it.type == "subscription" }
 
     fun importClipboard() = scope.launch {
         val text = readClipboard().trim()
-        val links = splitConfigs(text).filter { it.startsWith("turnable://", ignoreCase = true) }
+        val configs = splitConfigs(text).filter { it.startsWith("turnable://", ignoreCase = true) || it.startsWith("{") }
+        val subUrl = text.lines().map { it.trim() }.firstOrNull {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }
         when {
-            links.isNotEmpty() -> {
-                val (started, failures) = vm.importClientLinks(links)
+            configs.isNotEmpty() -> {
+                importing = true
+                val (added, failures) = vm.addClientsFromConfigs(configs, groupId = "", autostart = false)
+                importing = false
                 vm.notify(
-                    if (failures.isEmpty()) getPluralString(Res.plurals.clients_added, started, started)
+                    if (failures.isEmpty()) getPluralString(Res.plurals.clients_added, added, added)
                     else failures.first(),
                 )
             }
-            text.startsWith("http://") || text.startsWith("https://") -> addingSubscription = text
+            subUrl != null -> {
+                importing = true
+                vm.createGroup(name = "", url = subUrl, autoRefresh = true, refreshMinutes = 30).onSuccess { group ->
+                    val added = if (group.type == "subscription") vm.populateSubscriptionGroup(group) else 0
+                    vm.notify(getPluralString(Res.plurals.clients_added, added, added))
+                }
+                importing = false
+            }
             else -> vm.notify(getString(Res.string.clients_clipboard_none))
         }
     }
@@ -240,21 +241,20 @@ private fun ClientList(vm: AppViewModel, clients: List<InstanceInfo>, selectedId
                 ),
                 busy = refreshing || updating,
             ) {
-                if (grouped) IconButton(onClick = {
-                    scope.launch { vm.syncAllSubscriptions(); vm.notify(getString(Res.string.clients_subscriptions_updated)) }
+                if (subscriptionGroups.isNotEmpty()) IconButton(onClick = {
+                    scope.launch {
+                        subscriptionGroups.forEach { vm.refreshGroup(it.id) }
+                        vm.notify(getString(Res.string.clients_subscriptions_updated))
+                    }
                 }, enabled = !updating) {
                     Icon(Icons.Default.Sync, stringResource(Res.string.clients_update_all_desc))
                 }
             }
         },
         floatingActionButton = {
-            Box {
+            Box(Modifier.avoidSnackbar()) {
                 ExtendedFloatingActionButton(onClick = { addMenu = true }, icon = { Icon(Icons.Default.Add, null) }, text = { Text(stringResource(Res.string.clients_add)) })
                 DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(Res.string.clients_menu_subscription_url)) }, leadingIcon = { Icon(Icons.Default.RssFeed, null) },
-                        onClick = { addMenu = false; addingSubscription = "" },
-                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(Res.string.clients_menu_import)) }, leadingIcon = { Icon(Icons.Default.ContentPaste, null) },
                         onClick = { addMenu = false; importClipboard() },
@@ -262,6 +262,10 @@ private fun ClientList(vm: AppViewModel, clients: List<InstanceInfo>, selectedId
                     DropdownMenuItem(
                         text = { Text(stringResource(Res.string.clients_menu_manual)) }, leadingIcon = { Icon(Icons.Default.Edit, null) },
                         onClick = { addMenu = false; onCreate() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.clients_menu_group)) }, leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
+                        onClick = { addMenu = false; showGroupDialog = true },
                     )
                 }
             }
@@ -271,21 +275,11 @@ private fun ClientList(vm: AppViewModel, clients: List<InstanceInfo>, selectedId
             Box(Modifier.fillMaxSize().padding(padding)) {
                 EmptyState(
                     Icons.Default.SettingsEthernet, stringResource(Res.string.clients_empty_title),
-                    stringResource(Res.string.clients_empty_body),
+                    body = null,
                 ) {
-                    FlowRow(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(onClick = { addingSubscription = readClipboard().trim().takeIf { it.startsWith("http") }.orEmpty() }) {
-                            Icon(Icons.Default.RssFeed, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                            Text(stringResource(Res.string.clients_add_subscription))
-                        }
-                        FilledTonalButton(onClick = { importClipboard() }) {
-                            Icon(Icons.Default.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                            Text(stringResource(Res.string.clients_paste_link))
-                        }
+                    Button(onClick = { importClipboard() }) {
+                        Icon(Icons.Default.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                        Text(stringResource(Res.string.clients_menu_import))
                     }
                 }
                 banners(Modifier.align(Alignment.TopCenter).widthIn(max = 640.dp).padding(16.dp))
@@ -299,65 +293,85 @@ private fun ClientList(vm: AppViewModel, clients: List<InstanceInfo>, selectedId
             items(captchas, key = { "captcha-${it.id}" }) { c ->
                 CaptchaBanner(c, onSolve = { vm.openCaptcha(c.instanceId) }, modifier = Modifier.animateItem().padding(bottom = 6.dp))
             }
+            val membersByGroup = groups.associate { it.id to clients.filter { c -> c.id in it.instanceIds } }
             groups.forEach { group ->
-                if (grouped) item(key = "group-${group.id}") {
+                val members = membersByGroup[group.id].orEmpty()
+                val isSubscription = group.type == "subscription"
+                item(key = "group-${group.id}") {
                     GroupHeader(
-                        group, expanded = group.id !in collapsed,
-                        syncing = group.subscription?.id in syncing,
+                        group, members,
+                        expanded = group.id !in collapsed,
+                        syncing = isSubscription && group.id in syncing,
                         onToggle = { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id },
-                        onSync = group.subscription?.let { sub ->
-                            { scope.launch { vm.syncSubscription(sub.id).onSuccess { vm.notify(getString(Res.string.clients_subscription_updated, sub.displayName)) } } }
-                        },
-                        onConnectAll = { scope.launch { vm.setGroupRunning(group.clients, true) } },
-                        onDisconnectAll = { scope.launch { vm.setGroupRunning(group.clients, false) } },
-                        onEdit = { editing = group.subscription },
-                        onRemove = { removing = group.subscription },
-                        shape = stackShape(first = true, last = group.id in collapsed || group.clients.isEmpty()),
+                        onSync = if (isSubscription) ({ scope.launch { vm.refreshGroup(group.id) } }) else null,
+                        onConnectAll = { scope.launch { vm.setGroupRunning(members, true) } },
+                        onDisconnectAll = { scope.launch { vm.setGroupRunning(members, false) } },
+                        onEdit = { editing = group },
+                        onRemove = { removing = group },
+                        shape = stackShape(first = true, last = group.id in collapsed || members.isEmpty()),
                         modifier = Modifier.animateItem().padding(top = 8.dp),
                     )
                 }
-                if (!grouped || group.id !in collapsed) {
-                    if (grouped && group.clients.isEmpty()) item(key = "empty-${group.id}") {
+                if (group.id !in collapsed) {
+                    if (members.isEmpty()) item(key = "empty-${group.id}") {
                         Text(
-                            stringResource(Res.string.clients_group_empty),
+                            stringResource(if (isSubscription) Res.string.clients_group_empty else Res.string.clients_group_plain_empty),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
-                    itemsIndexed(group.clients, key = { _, it -> it.id }) { index, info ->
-                        val first = !grouped && index == 0
+                    itemsIndexed(members, key = { _, it -> it.id }) { index, info ->
                         ClientRow(
-                            info, listen[info.id]?.joinToString(", ")?.ifEmpty { null },
+                            info, info.client?.listenAddrs?.joinToString(", ")?.ifEmpty { null },
                             selected = info.id == selectedId,
                             needsCaptcha = captchas.any { it.instanceId == info.id },
                             onClick = { onOpen(info) },
                             onToggle = { scope.launch { vm.toggleInstance(info) } },
-                            shape = stackShape(first, last = index == group.clients.lastIndex),
-                            modifier = Modifier.animateItem().padding(top = if (first) 8.dp else 0.dp),
+                            shape = stackShape(first = false, last = index == members.lastIndex),
+                            modifier = Modifier.animateItem().padding(top = if (index == 0) 0.dp else 0.dp),
                         )
                     }
                 }
             }
+            if (ungrouped.isNotEmpty()) {
+                item(key = "group-other") {
+                    GroupHeader(
+                        null, ungrouped,
+                        expanded = "other" !in collapsed,
+                        syncing = false,
+                        onToggle = { collapsed = if ("other" in collapsed) collapsed - "other" else collapsed + "other" },
+                        onSync = null,
+                        onConnectAll = { scope.launch { vm.setGroupRunning(ungrouped, true) } },
+                        onDisconnectAll = { scope.launch { vm.setGroupRunning(ungrouped, false) } },
+                        onEdit = null, onRemove = null,
+                        shape = stackShape(first = true, last = "other" in collapsed || ungrouped.isEmpty()),
+                        modifier = Modifier.animateItem().padding(top = 8.dp),
+                    )
+                }
+                if ("other" !in collapsed) itemsIndexed(ungrouped, key = { _, it -> it.id }) { index, info ->
+                    ClientRow(
+                        info, info.client?.listenAddrs?.joinToString(", ")?.ifEmpty { null },
+                        selected = info.id == selectedId,
+                        needsCaptcha = captchas.any { it.instanceId == info.id },
+                        onClick = { onOpen(info) },
+                        onToggle = { scope.launch { vm.toggleInstance(info) } },
+                        shape = stackShape(first = false, last = index == ungrouped.lastIndex),
+                    )
+                }
+            }
+            if (!grouped && clients.isEmpty()) item(key = "no-groups-hint") {
+                Text(
+                    stringResource(Res.string.clients_no_groups_hint),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(8.dp),
+                )
+            }
         }
     }
 
-    addingSubscription?.let { initial ->
-        SubscriptionDialog(null, initialUrl = initial, onDismiss = { addingSubscription = null }) { name, url, _ ->
-            vm.addSubscription(url, name).fold({ addingSubscription = null; null }, { it.message ?: getString(Res.string.clients_could_not_add) })
-        }
-    }
-    editing?.let { sub ->
-        SubscriptionDialog(sub, onDismiss = { editing = null }) { name, url, hours ->
-            vm.editSubscription(sub.id, name, url, hours)
-            editing = null
-            null
-        }
-    }
-    removing?.let { sub ->
-        RemoveSubscriptionDialog(sub, onDismiss = { removing = null }) { removeClients ->
-            scope.launch { vm.removeSubscription(sub.id, removeClients) }
-        }
-    }
+    if (showGroupDialog) GroupDialog(vm, onDismiss = { showGroupDialog = false })
+    editing?.let { group -> GroupDialog(vm, existing = group, onDismiss = { editing = null }) }
+    removing?.let { group -> DeleteGroupDialog(vm, group, onDismiss = { removing = null }) }
 }
 
 @Composable
@@ -372,9 +386,11 @@ private fun ClientRow(
     modifier: Modifier = Modifier,
 ) {
     val status = if (needsCaptcha) stringResource(Res.string.status_captcha_needed) else info.statusLabel
+    // A client that is reconnecting says why, which is the most useful line it has
+    val detail = info.error.takeIf { it.isNotBlank() }
     ListCard(
         title = info.displayName,
-        subtitle = listOfNotNull(status, address).joinToString(" · "),
+        subtitle = listOfNotNull(status, detail ?: address).joinToString(" · "),
         selected = selected,
         onClick = onClick,
         shape = shape,
@@ -386,42 +402,46 @@ private fun ClientRow(
     )
 }
 
-/** Heading of a group: the subscription it came from with its usage and announcement, or "Other clients". */
+/** Heading of a group with its subscription details and bulk actions. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GroupHeader(
-    group: ClientGroup,
+    group: GroupInfo?,
+    members: List<InstanceInfo>,
     expanded: Boolean,
     syncing: Boolean,
     onToggle: () -> Unit,
     onSync: (() -> Unit)?,
     onConnectAll: () -> Unit,
     onDisconnectAll: () -> Unit,
-    onEdit: () -> Unit,
-    onRemove: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onRemove: (() -> Unit)?,
     shape: Shape,
     modifier: Modifier = Modifier,
 ) {
-    val sub = group.subscription
+    val sub = group?.subscription
     val uriHandler = LocalUriHandler.current
     var menu by remember { mutableStateOf(false) }
-    val online = group.clients.count { it.status == InstanceStatus.INSTANCE_STATUS_STARTED }
+    val online = members.count { it.status == InstanceStatus.INSTANCE_STATUS_STARTED }
     Surface(onClick = onToggle, modifier = modifier.fillMaxWidth().animateContentSize(), shape = shape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (sub != null) Icons.Default.RssFeed else Icons.Default.SettingsEthernet, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                Icon(
+                    if (sub != null) Icons.Default.RssFeed else Icons.Default.SettingsEthernet, null,
+                    Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary,
+                )
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(
-                        sub?.displayName ?: stringResource(Res.string.clients_other_group),
+                        group?.name?.ifBlank { null } ?: stringResource(Res.string.clients_other_group),
                         style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        pluralStringResource(Res.plurals.clients_group_summary, group.clients.size, group.clients.size, online),
+                        pluralStringResource(Res.plurals.clients_group_summary, members.size, members.size, online),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (syncing) CircularProgressIndicator(Modifier.size(40.dp).padding(10.dp), strokeWidth = 2.dp)
-                Box {
+                if (group != null) Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(Res.string.clients_group_actions)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         if (onSync != null) DropdownMenuItem(
@@ -436,17 +456,15 @@ private fun GroupHeader(
                             text = { Text(stringResource(Res.string.clients_disconnect_all)) }, leadingIcon = { Icon(Icons.Default.Stop, null) },
                             onClick = { menu = false; onDisconnectAll() },
                         )
-                        if (sub != null) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(Res.string.action_edit)) },
-                                leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menu = false; onEdit() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(Res.string.action_remove)) },
-                                leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                                onClick = { menu = false; onRemove() },
-                            )
-                        }
+                        if (onEdit != null) DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.action_edit)) },
+                            leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menu = false; onEdit() },
+                        )
+                        if (onRemove != null) DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.action_remove)) },
+                            leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = { menu = false; onRemove() },
+                        )
                     }
                 }
                 Icon(
@@ -456,19 +474,28 @@ private fun GroupHeader(
                 )
             }
             if (sub != null && expanded) Column(Modifier.padding(end = 12.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                sub.usage?.let { u ->
-                    val used = u.upload + u.download
+                val used = sub.upload + sub.download
+                if (used > 0 || sub.total > 0) {
                     val now = nowUnixSeconds()
-                    val usedText = if (u.total > 0) {
-                        stringResource(Res.string.clients_usage_of, formatBytes(used), formatBytes(u.total))
-                    } else stringResource(Res.string.clients_usage_used, formatBytes(used))
+                    val totalText = if (sub.total > 0) formatBytes(sub.total) else "∞"
+                    val usedText = stringResource(Res.string.clients_usage_of, formatBytes(used), totalText)
                     val expiry = when {
-                        u.expire <= 0 -> ""
-                        u.expire <= now -> stringResource(Res.string.clients_usage_expired)
-                        else -> stringResource(Res.string.clients_usage_expires_in, formatDuration(u.expire - now))
+                        sub.expire <= 0 -> null
+                        sub.expire <= now -> stringResource(Res.string.clients_usage_expired)
+                        else -> stringResource(Res.string.clients_usage_expires_in, formatDuration(sub.expire - now))
                     }
-                    Text(usedText + expiry, style = MaterialTheme.typography.bodySmall)
-                    if (u.total > 0) LinearProgressIndicator(progress = { (used.toFloat() / u.total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(usedText, style = MaterialTheme.typography.bodySmall)
+                        if (expiry != null) Text(
+                            expiry,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (sub.expire <= now) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { if (sub.total > 0) (used.toFloat() / sub.total).coerceIn(0f, 1f) else 0f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 if (sub.announce.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Campaign, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
@@ -477,14 +504,16 @@ private fun GroupHeader(
                 if (sub.webPageUrl.isNotBlank() || sub.supportUrl.isNotBlank()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (sub.webPageUrl.isNotBlank()) AssistChip(
                         onClick = { runCatching { uriHandler.openUri(sub.webPageUrl) } },
-                        label = { Text(stringResource(Res.string.clients_account_page)) }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(18.dp)) },
+                        label = { Text(stringResource(Res.string.clients_account_page)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(18.dp)) },
                     )
                     if (sub.supportUrl.isNotBlank()) AssistChip(
                         onClick = { runCatching { uriHandler.openUri(sub.supportUrl) } },
-                        label = { Text(stringResource(Res.string.clients_support)) }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, null, Modifier.size(18.dp)) },
+                        label = { Text(stringResource(Res.string.clients_support)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, null, Modifier.size(18.dp)) },
                     )
                 }
-                if (sub.lastError.isNotBlank()) Text(sub.lastError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (sub.error.isNotBlank()) Text(sub.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }

@@ -1,7 +1,7 @@
 package ru.theairblow.turnable.service
 
 /** Oldest Turnable release whose service speaks the protocol this app needs; a custom core binary skips the check. */
-const val MIN_CORE_VERSION = "v0.8.4"
+const val MIN_CORE_VERSION = "v0.10.9"
 
 /** The release the on-device service downloads when none is installed. */
 const val DEFAULT_CORE_VERSION = MIN_CORE_VERSION

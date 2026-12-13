@@ -3,15 +3,19 @@ package ru.theairblow.turnable.service
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import ru.theairblow.turnable.config.ClientConfig
+import ru.theairblow.turnable.config.ClientPlatformEntry
 import ru.theairblow.turnable.config.ClientRoute
+import ru.theairblow.turnable.config.ClientServer
 import ru.theairblow.turnable.config.ConfigJson
+import ru.theairblow.turnable.config.PlatformSection
+import ru.theairblow.turnable.proto.AccessInfo
+import ru.theairblow.turnable.proto.AddClientRequest
 import ru.theairblow.turnable.proto.RouteInfo
-import ru.theairblow.turnable.proto.StartClientRequest
 import ru.theairblow.turnable.proto.UserInfo
 import java.io.File
 import java.net.ServerSocket
@@ -44,10 +48,12 @@ class ServiceInteropTest {
         File(dir, "service.json").writeText(
             """{"unix_socket":"${socket.absolutePath}","listen_addr":"127.0.0.1:$port",
                "pub_key":"${Base64.encode(servicePub)}","priv_key":"${Base64.encode(servicePriv)}",
-               "allowed_keys":["${Base64.encode(clientKeys.publicKey)}"],"persist_dir":"${File(dir, "data").absolutePath}"}"""
+               "allowed_keys":["${Base64.encode(clientKeys.publicKey)}"],"persist":true}"""
         )
-        process = ProcessBuilder(bin.absolutePath, "service", "server", "-c", File(dir, "service.json").absolutePath)
-            .redirectErrorStream(true).redirectOutput(File(dir, "out.log")).start()
+        process = ProcessBuilder(
+            bin.absolutePath, "service", "server", "-c", File(dir, "service.json").absolutePath,
+            "-f", "data_path=${File(dir, "data").absolutePath}",
+        ).redirectErrorStream(true).redirectOutput(File(dir, "out.log")).start()
         repeat(100) {
             if (socket.exists()) return
             check(process!!.isAlive) { "service exited: " + File(dir, "out.log").readText() }
@@ -62,22 +68,41 @@ class ServiceInteropTest {
         if (::dir.isInitialized) dir.deleteRecursively()
     }
 
+    private fun clientConfig(): String {
+        val (pub, _) = generateServiceKeyPair()
+        return ConfigJson.encodeToString(
+            ClientConfig.serializer(),
+            ClientConfig(
+                servers = mapOf(
+                    "main" to ClientServer(
+                        platforms = mapOf("vk-turn" to ClientPlatformEntry(vk = PlatformSection("turn"))),
+                        pubKey = Base64.encode(pub),
+                        gateway = "127.0.0.1:1",
+                    ),
+                ),
+                uuid = "550e8400-e29b-41d4-a716-446655440000",
+                routes = mapOf("wg" to ClientRoute("wg", "udp")),
+            ),
+        )
+    }
+
     @Test
     fun encryptedTcpAndProviderLifecycle() = runBlocking {
         if (bin == null) return@runBlocking
         val c = TurnableServiceClient.connect(ServiceEndpoint.Tcp("127.0.0.1", port), clientKeys)
         try {
             assertEquals(emptyList(), c.listInstances())
-            val uuid = c.addProvider("", "Test", """{"type":"raw","routes":[],"users":[]}""")
-            c.addRoute(uuid, RouteInfo("wg", "127.0.0.1", 51820, "udp", "mpath", "handshake", "WireGuard"))
-            c.addUser(uuid, UserInfo("550e8400-e29b-41d4-a716-446655440000", listOf("wg"), "relay", false, 2))
-            assertEquals(listOf("wg"), c.listRoutes(uuid).map { it.id })
-            assertEquals(2, c.listUsers(uuid).single().peers)
-            assertEquals("Test", c.listProviders().single().name)
-            assertTrue(c.getProvider(uuid).config.contains("wg"))
+            assertTrue(c.appVersion.isNotBlank(), "the hello carries the service version")
+            assertEquals(c.appVersion, c.getVersion())
+
+            val uuid = c.addProvider("", "Test", """{"type":"raw","routes":{},"users":{}}""")
+            c.addRoute(uuid, RouteInfo("https", "127.0.0.1:443", "tcp", 8001, "HTTPS"))
+            c.addUser(uuid, UserInfo("550e8400-e29b-41d4-a716-446655440000", AccessInfo(listOf("https"))))
+            assertEquals(listOf("https"), c.listRoutes(uuid).map { it.id })
+            assertEquals(listOf("https"), c.listUsers(uuid).single().routes?.allowed)
+            assertTrue(c.getProvider(uuid).config.contains("127.0.0.1:443"))
             // A per-request error must surface as an exception and leave the connection usable
             assertFailsWith<ServiceException> { c.getProvider("missing") }
-            assertFailsWith<ServiceException> { c.getStats("missing") }
             assertTrue(!c.validateServerConfig("{}").valid)
             assertTrue(c.validateProviderConfig("""{"type":"raw"}""").valid)
             c.deleteUser(uuid, "550e8400-e29b-41d4-a716-446655440000")
@@ -89,52 +114,48 @@ class ServiceInteropTest {
     }
 
     @Test
-    fun unixSocketClientInstanceAndEvents() = runBlocking {
+    fun groupsFlagsAndClients() = runBlocking {
         if (bin == null) return@runBlocking
-        val c = TurnableServiceClient.connect(ServiceEndpoint.Unix(socket.absolutePath), clientKeys) // keys apply to the socket too
+        val c = TurnableServiceClient.connect(ServiceEndpoint.Unix(socket.absolutePath), clientKeys)
         try {
-            val (pub, _) = generateServiceKeyPair()
-            val json = """{"type":"relay","platform_id":"vk.com","user_uuid":"550e8400-e29b-41d4-a716-446655440000","call_id":"1",
-                "routes":[{"route_id":"wg","socket":"udp","transport":"mpath"}],
-                "gateway":"127.0.0.1:1","proto":"dtls","encryption":"handshake","peers":1,"pub_key":"${Base64.encode(pub)}"}"""
-            val v = c.validateClientConfig(json)
+            val group = c.createGroup("Test", "")
+            assertEquals("", group.type)
+
+            val config = clientConfig()
+            val v = c.validateClientConfig(config)
             assertTrue(v.valid, v.error)
-            val url = c.convertClientConfig(json)
-            assertTrue(url.startsWith("turnable://"), url)
+            assertTrue(v.platforms.any { it.id == "vk-turn" }, "the config offers its platform")
+            assertTrue(v.routes.any { it.id == "wg" }, "the config offers its route")
 
             val event = async(start = CoroutineStart.UNDISPATCHED) { c.events.filterIsInstance<ServiceEvent.Instance>().first() }
-            val id = c.startClient(StartClientRequest(url, listOf("127.0.0.1:45123"), "sub-test", "Test client", autostart = true))
+            val id = c.addClient(
+                AddClientRequest(
+                    config = config, listenAddrs = listOf("127.0.0.1:45123"), instanceId = "sub-test",
+                    name = "Test client", groupId = group.id,
+                ),
+            )
             assertEquals("sub-test", id)
-            // InstanceEvent pushes must not be mistaken for responses
             assertEquals(id, withTimeout(5000) { event.await() }.event.instanceId)
-            val got = c.getInstance(id)
-            assertEquals(listOf("127.0.0.1:45123"), got.listenAddrs)
-            assertTrue(got.info!!.autostart)
+            assertEquals(group.id, c.getInstance(id).groupId)
+            assertEquals(listOf("127.0.0.1:45123"), c.getInstance(id).info?.client?.listenAddrs.orEmpty())
+
             delay(200)
-            c.updateInstance(id, name = "Renamed", autostart = false)
-            assertEquals("Renamed", c.getInstance(id).info!!.name)
+            c.updateInstance(id, name = "Renamed", autostart = true)
+            assertEquals("Renamed", c.getInstance(id).info?.name)
+            // A spec naming every entry keeps new platforms at the end
+            c.updateInstance(id, platformId = "vk-turn,@")
+            assertEquals("vk-turn,@", c.getInstance(id).platformId)
+
+            c.startClient(id)
+            delay(200)
             c.stopInstance(id, keep = true)
             assertEquals(1, c.listInstances().count { it.id == id })
             c.stopInstance(id)
             assertTrue(c.listInstances().none { it.id == id })
-        } finally {
-            c.close()
-        }
-    }
 
-    @Test
-    fun formGeneratedClientConfigValidates() = runBlocking {
-        if (bin == null) return@runBlocking
-        val c = TurnableServiceClient.connect(ServiceEndpoint.Unix(socket.absolutePath), clientKeys)
-        try {
-            val (pub, _) = generateServiceKeyPair()
-            val form = ClientConfig(
-                userUuid = "550e8400-e29b-41d4-a716-446655440000", callId = "1", routes = listOf(ClientRoute("wg", "udp", "mpath")),
-                gateway = "127.0.0.1:1", peers = 1, proto = "dtls", encryption = "handshake", cloak = "none", pubKey = Base64.encode(pub),
-            )
-            val json = ConfigJson.encodeToString(ClientConfig.serializer(), form)
-            val v = c.validateClientConfig(json)
-            assertTrue(v.valid, "${v.error} for $json")
+            val flags = c.listFlags()
+            assertTrue(flags.any { it.key == "non_interactive" && it.locked })
+            assertTrue(c.listVkAccounts().isEmpty())
         } finally {
             c.close()
         }

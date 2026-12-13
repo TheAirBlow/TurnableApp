@@ -1,8 +1,8 @@
 package ru.theairblow.turnable.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -16,22 +16,21 @@ import turnable.composeapp.generated.resources.*
 @Composable
 expect fun rememberCorePicker(serviceId: String, onPicked: (path: String) -> Unit): () -> Unit
 
-/** Buttons to choose or clear the custom core; place them inside a row of other buttons. */
+/** Full-width buttons to choose or clear the custom core. */
 @Composable
 fun CustomCoreButtons(serviceId: String, path: String, onChange: (String) -> Unit) {
     val pick = rememberCorePicker(serviceId, onChange)
-    OutlinedButton(onClick = pick) {
+    OutlinedButton(onClick = pick, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(if (path.isBlank()) Res.string.core_use_custom else Res.string.core_change_core))
     }
-    if (path.isNotBlank()) TextButton(onClick = { onChange("") }) {
+    if (path.isNotBlank()) TextButton(onClick = { onChange("") }, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(Res.string.core_use_releases))
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CustomCoreRow(serviceId: String, path: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         CustomCoreButtons(serviceId, path, onChange)
     }
 }

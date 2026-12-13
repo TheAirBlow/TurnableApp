@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +50,7 @@ import ru.theairblow.turnable.proto.SessionStats
 import ru.theairblow.turnable.proto.Usage
 import ru.theairblow.turnable.proto.UserStats
 import ru.theairblow.turnable.ui.components.ConfirmDialog
+import ru.theairblow.turnable.ui.components.FullScreenDialog
 import ru.theairblow.turnable.ui.components.ErrorBanner
 import ru.theairblow.turnable.ui.components.SectionCard
 import ru.theairblow.turnable.ui.components.StatTile
@@ -217,22 +217,20 @@ fun ServerStatsSection(vm: AppViewModel, info: InstanceInfo) {
     )
 
     collected?.let { map ->
-        AlertDialog(
-            onDismissRequest = { collected = null },
-            title = { Text(stringResource(Res.string.stats_usage_since)) },
-            text = {
-                if (map.isEmpty()) Text(stringResource(Res.string.stats_no_traffic))
-                else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(map.entries.sortedByDescending { it.value.up + it.value.down }.toList()) { (uuid, usage) ->
-                        Column {
-                            Text(uuid, fontFamily = MonoFamily, style = MaterialTheme.typography.bodySmall)
-                            Text(usage.label(), style = MaterialTheme.typography.bodyMedium)
-                        }
+        FullScreenDialog(
+            title = stringResource(Res.string.stats_usage_since),
+            onDismiss = { collected = null },
+        ) {
+            if (map.isEmpty()) Text(stringResource(Res.string.stats_no_traffic))
+            else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                map.entries.sortedByDescending { it.value.up + it.value.down }.forEach { (uuid, usage) ->
+                    Column {
+                        Text(uuid, fontFamily = MonoFamily, style = MaterialTheme.typography.bodySmall)
+                        Text(usage.label(), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { collected = null }) { Text(stringResource(Res.string.action_done)) } },
-        )
+            }
+        }
     }
 }
 

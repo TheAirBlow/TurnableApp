@@ -7,10 +7,9 @@ import java.net.URI
 
 private const val MAX_BODY = 4 * 1024 * 1024
 
-/** Opens a connection with the app's user agent and sane timeouts. */
+/** Opens a connection with sane timeouts. */
 internal fun openHttp(url: String): HttpURLConnection =
     (URI(url).toURL().openConnection() as HttpURLConnection).apply {
-        setRequestProperty("User-Agent", USER_AGENT)
         instanceFollowRedirects = true
         connectTimeout = 15_000
         readTimeout = 30_000

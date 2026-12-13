@@ -5,29 +5,28 @@ package ru.theairblow.turnable.config
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Transient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
-import ru.theairblow.turnable.proto.RouteInfo
-import ru.theairblow.turnable.proto.UserInfo
 
-// JSON shapes of Turnable configs (see turnable/docs/server/CONFIG.md and docs/client/CONFIG.md).
+// JSON shapes of Turnable configs (see turnable/docs/client/CONFIG.md and docs/server/CONFIG.md).
 
 /** Known option values, with the recommended one first. */
 object Choices {
-    val platforms = listOf("vk.com")
-    val protos = listOf("dtls", "srtp", "none")
-    val cloaks = listOf("none")
+    val platforms = listOf("vk", "vkteams")
+    val cloaks = listOf("srtp", "mask", "none")
     val sockets = listOf("udp", "tcp")
-    val transports = listOf("mpath", "kcp", "sctp", "none")
-    val encryptions = listOf("handshake", "full")
-    val userTypes = listOf("relay", "p2p")
     val clientTypes = listOf("relay", "direct")
-    val masks = listOf("on", "off")
+    val vkTypes = listOf("turn")
+    val nameStrategies = listOf("concat", "force", "first")
 }
 
 /** A required field a form still leaves empty. The UI supplies the label. */
-enum class MissingField { CALL_ID, USER_UUID, GATEWAY, PEERS, SERVER_PUBLIC_KEY, ROUTE_ID, PUBLIC_IP, LISTEN_ADDRESS, KEY_PAIR }
+enum class MissingField {
+    UUID, GATEWAY, SERVER_PUBLIC_KEY, ROUTE_ID, ROUTE_TARGET, PLATFORM, PLATFORM_ENTRY,
+    LISTEN_ADDRESS, KEY_PAIR, PROVIDER, SERVER,
+}
 
 /** Defaults are dropped from the output, except fields marked @EncodeDefault that the service needs to see. */
 val ConfigJson = Json {
@@ -38,44 +37,74 @@ val ConfigJson = Json {
     prettyPrintIndent = "  "
 }
 
-/** A single `relay` server, as passed to StartServerRequest.config. */
+/** The platform's own section, named after the platform ID; [type] is the only thing Turnable needs today. */
 @Serializable
-data class RelayServerConfig(
-    @EncodeDefault val type: String = "relay",
-    @EncodeDefault @SerialName("platform_id") val platformId: String = "vk.com",
-    @SerialName("call_id") val callId: String = "",
-    @SerialName("pub_key") val pubKey: String = "",
-    @SerialName("priv_key") val privKey: String = "",
-    @EncodeDefault val proto: String = "dtls",
-    @EncodeDefault @SerialName("listen_addr") val listenAddr: String = "0.0.0.0:56000",
-    @SerialName("public_ip") val publicIp: String = "",
-    @EncodeDefault val cloak: String = "none",
+data class PlatformSection(val type: String = "")
+
+/** One way of reaching a server, keyed by entry ID. */
+@Serializable
+data class ClientPlatformEntry(
+    @EncodeDefault val platform: String = "vk",
+    @SerialName("signaling_only") val signalingOnly: Boolean = false,
+    val name: String = "",
+    val priority: Int = 0,
+    val turn: TurnSection? = null,
+    val vk: PlatformSection? = null,
+    val vkteams: PlatformSection? = null,
 )
 
+@Serializable
+data class TurnSection(val peers: Int = 0)
+
+@Serializable
+data class Fallback(
+    val retries: Int = 0,
+    @SerialName("randomize_order") val randomizeOrder: Boolean = false,
+)
+
+@Serializable
+data class ClientServer(
+    val platforms: Map<String, ClientPlatformEntry> = emptyMap(),
+    @EncodeDefault @SerialName("pub_key") val pubKey: String = "",
+    @EncodeDefault val gateway: String = "",
+    val cloak: String = "",
+    val fallback: Fallback? = null,
+)
+
+/** Routes are keyed by ID in the JSON, so [routeId] only mirrors the key for the form. */
 @Serializable
 data class ClientRoute(
-    @SerialName("route_id") val routeId: String = "",
+    @Transient val routeId: String = "",
     @EncodeDefault val socket: String = "udp",
-    val transport: String = "",
+    @SerialName("port_hint") val portHint: Int = 0,
+    val name: String = "",
 )
 
+/** A client config in JSON; URL configs are the same data, compressed and base64url-encoded. */
 @Serializable
 data class ClientConfig(
     @EncodeDefault val type: String = "relay",
-    @EncodeDefault @SerialName("platform_id") val platformId: String = "vk.com",
-    @SerialName("user_uuid") val userUuid: String = "",
-    @SerialName("call_id") val callId: String = "",
-    val routes: List<ClientRoute> = emptyList(),
+    val servers: Map<String, ClientServer> = emptyMap(),
+    @EncodeDefault val uuid: String = "",
+    val routes: Map<String, ClientRoute> = emptyMap(),
     val name: String = "",
+)
+
+/** A single server config, as passed to StartServerRequest.config. */
+@Serializable
+data class ServerConfig(
+    @EncodeDefault val type: String = "relay",
+    @EncodeDefault val provider: String = "",
+    val platforms: Map<String, ClientPlatformEntry> = emptyMap(),
+    @EncodeDefault @SerialName("pub_key") val pubKey: String = "",
+    @SerialName("priv_key") val privKey: String = "",
+    @EncodeDefault @SerialName("listen_addr") val listenAddr: String = "",
     val gateway: String = "",
-    val proto: String = "",
     val cloak: String = "",
-    val peers: Int = 0,
-    val encryption: String = "",
-    @SerialName("pub_key") val pubKey: String = "",
-    val mask: String = "",
-    /** Suggested local ports, comma-separated in route order. */
-    val ports: String = "",
+    val public: Boolean = false,
+    @SerialName("signaling_only") val signalingOnly: Boolean = false,
+    val grace: String = "",
+    val fallback: Fallback? = null,
 )
 
 /** Provider config accepted by AddProviderRequest: `raw` embeds routes/users, `json` points at a file on the service host. */
@@ -83,46 +112,63 @@ data class ClientConfig(
 data class ProviderConfig(
     @EncodeDefault val type: String = "raw",
     val path: String = "",
-    val routes: List<JsonElement>? = null,
-    val users: List<JsonElement>? = null,
+    val routes: Map<String, RouteConfig>? = null,
+    val users: Map<String, UserConfig>? = null,
 )
 
-fun parseServerConfig(text: String): RelayServerConfig? =
-    runCatching { ConfigJson.decodeFromString<RelayServerConfig>(text) }.getOrNull()
+/** Route names may be a plain string or the object form with rules for configs holding several routes. */
+@Serializable
+data class RouteName(
+    val singular: String = "",
+    val multiple: NameMultiple? = null,
+)
+
+@Serializable
+data class NameMultiple(
+    val strategy: String = "",
+    val delimiter: String = "",
+    val priority: Int = 0,
+    val override: String = "",
+)
+
+@Serializable
+data class RouteConfig(
+    val target: String = "",
+    val socket: String = "",
+    @SerialName("port_hint") val portHint: Int = 0,
+    val name: RouteName? = null,
+    val public: Boolean = false,
+)
+
+@Serializable
+data class AccessConfig(
+    val allowed: List<String> = emptyList(),
+    val disallowed: List<String> = emptyList(),
+    val overrides: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class ServerAccessConfig(
+    val allowed: List<String> = emptyList(),
+    val disallowed: List<String> = emptyList(),
+    val overrides: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class UserConfig(
+    val routes: AccessConfig? = null,
+    val servers: Map<String, ServerAccessConfig> = emptyMap(),
+)
 
 fun parseClientConfig(text: String): ClientConfig? =
     runCatching { ConfigJson.decodeFromString<ClientConfig>(text) }.getOrNull()
 
+fun parseServerConfig(text: String): ServerConfig? =
+    runCatching { ConfigJson.decodeFromString<ServerConfig>(text) }.getOrNull()
+
 /** Re-indents a JSON document for display; returns [text] unchanged if it isn't JSON. */
 fun prettyJson(text: String): String =
     runCatching { ConfigJson.encodeToString(JsonElement.serializer(), ConfigJson.parseToJsonElement(text)) }.getOrDefault(text)
-
-/**
- * Builds the client config a user needs to reach [server] over [routes];
- * mirrors relay.Handler.GetClientConfig in the Go implementation.
- */
-fun generateClientConfig(server: RelayServerConfig, user: UserInfo, routes: List<RouteInfo>): ClientConfig {
-    require(routes.isNotEmpty()) { "Pick at least one route" }
-    routes.forEach { r -> require(r.id in user.allowedRoutes) { "User is not allowed to use route ${r.id}" } }
-    val port = server.listenAddr.substringAfterLast(':', "")
-    require(server.publicIp.isNotBlank() && port.isNotBlank()) { "The server needs public_ip and listen_addr" }
-    return ClientConfig(
-        type = user.type.ifBlank { "relay" },
-        platformId = server.platformId,
-        userUuid = user.uuid,
-        callId = server.callId,
-        routes = routes.map { r ->
-            ClientRoute(r.id, r.socket, when (r.transport) { "" -> "mpath"; "none" -> ""; else -> r.transport })
-        },
-        name = routes.mapNotNull { it.name.ifBlank { null } }.joinToString(", "),
-        gateway = "${server.publicIp}:$port",
-        proto = server.proto,
-        cloak = server.cloak,
-        peers = maxOf(user.peers, 1),
-        encryption = if (routes.any { it.encryption == "full" }) "full" else "handshake",
-        pubKey = server.pubKey,
-    )
-}
 
 /** Splits pasted text into separate configs: one per line, with multi-line JSON objects kept whole. */
 fun splitConfigs(text: String): List<String> {
@@ -156,12 +202,17 @@ fun splitConfigs(text: String): List<String> {
     return results
 }
 
-/** The display name a config carries: the URL fragment or the JSON `name`. */
+/** The display name a config carries: its JSON `name` or URL `#fragment`. */
 fun configDisplayName(config: String): String? {
-    val text = config.trim()
-    val name = if (text.startsWith("{")) parseClientConfig(text)?.name
-    else percentDecode(text.substringAfter('#', ""))
-    return name?.trim()?.takeIf { it.isNotEmpty() }
+    val trimmed = config.trim()
+    if (trimmed.startsWith("{")) {
+        return parseClientConfig(trimmed)?.name?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    val hash = trimmed.indexOf('#')
+    if (hash >= 0 && hash < trimmed.lastIndex) {
+        return percentDecode(trimmed.substring(hash + 1)).trim().takeIf { it.isNotEmpty() }
+    }
+    return null
 }
 
 /** Decodes %XX escapes (UTF-8). */
@@ -182,18 +233,30 @@ fun percentDecode(s: String): String {
 
 /** Required fields still empty in a client form; empty when the config can be sent for validation. */
 fun ClientConfig.missingFields(): List<MissingField> = buildList {
-    if (callId.isBlank()) add(MissingField.CALL_ID)
-    if (userUuid.isBlank()) add(MissingField.USER_UUID)
-    if (gateway.isBlank()) add(MissingField.GATEWAY)
-    if (peers < 1) add(MissingField.PEERS)
-    if (type == "relay" && pubKey.isBlank()) add(MissingField.SERVER_PUBLIC_KEY)
-    if (routes.isEmpty() || routes.any { it.routeId.isBlank() }) add(MissingField.ROUTE_ID)
+    if (uuid.isBlank()) add(MissingField.UUID)
+    if (servers.isEmpty()) add(MissingField.SERVER)
+    servers.forEach { (_, s) ->
+        if (type == "relay" && s.pubKey.isBlank()) add(MissingField.SERVER_PUBLIC_KEY)
+        if (s.gateway.isBlank()) add(MissingField.GATEWAY)
+        if (s.platforms.isEmpty()) add(MissingField.PLATFORM_ENTRY)
+        s.platforms.values.forEach { if (it.platform.isBlank()) add(MissingField.PLATFORM) }
+    }
+    if (routes.isEmpty()) add(MissingField.ROUTE_ID)
+    routes.forEach { (id, _) -> if (id.isBlank()) add(MissingField.ROUTE_ID) }
 }
 
 /** Required fields still empty in a server form. */
-fun RelayServerConfig.missingFields(): List<MissingField> = buildList {
-    if (callId.isBlank()) add(MissingField.CALL_ID)
-    if (publicIp.isBlank()) add(MissingField.PUBLIC_IP)
+fun ServerConfig.missingFields(): List<MissingField> = buildList {
+    if (provider.isBlank()) add(MissingField.PROVIDER)
+    if (platforms.isEmpty()) add(MissingField.PLATFORM_ENTRY)
+    platforms.values.forEach { if (it.platform.isBlank()) add(MissingField.PLATFORM) }
     if (listenAddr.isBlank()) add(MissingField.LISTEN_ADDRESS)
     if (pubKey.isBlank() || privKey.isBlank()) add(MissingField.KEY_PAIR)
 }
+
+/** The platform's section for [platform], keeping only the one that applies. */
+fun ClientPlatformEntry.normalized(): ClientPlatformEntry = copy(
+    vk = if (platform == "vk") vk ?: PlatformSection("turn") else null,
+    vkteams = if (platform == "vkteams") vkteams ?: PlatformSection() else null,
+    turn = if (platform == "vk" || platform == "vkteams") turn else null,
+)
