@@ -471,17 +471,23 @@
     <string name="settings_auto_connect">Подключаться при запуске</string>
     <string name="settings_auto_connect_hint">При открытии приложения переподключаться к последнему сервису (и запускать его, если он локальный)</string>
     <string name="settings_backup">Резервная копия</string>
-    <string name="settings_backup_hint">Копирует сохранённые сервисы и подписки, включая ключи, в буфер обмена в виде JSON. Держите её в секрете.</string>
-    <string name="settings_copy_backup">Копировать резервную копию</string>
-    <string name="settings_restore_clipboard">Восстановить из буфера обмена</string>
-    <string name="settings_no_backup">В буфере обмена нет резервной копии Turnable</string>
-    <string name="settings_nothing_new">Нечего импортировать</string>
+    <string name="settings_backup_part_settings">Настройки</string>
+    <string name="settings_backup_part_clients">Клиенты</string>
+    <string name="settings_backup_part_servers">Серверы</string>
+    <string name="settings_nothing_to_restore">В этом файле нечего восстанавливать</string>
+    <string name="settings_export_backup">Экспорт в файл</string>
+    <string name="settings_restore_backup">Восстановить из файла</string>
+    <string name="settings_backup_saved">Резервная копия сохранена в %1$s</string>
+    <string name="settings_no_backup">Этот файл не является резервной копией Turnable</string>
+    <string name="settings_restore_confirm_title">Восстановить резервную копию?</string>
+    <string name="settings_restore_confirm_text">Выбранные части будут заменены содержимым файла.</string>
+    <string name="settings_restore_confirm">Восстановить</string>
+    <string name="settings_restored">Резервная копия восстановлена</string>
     <string name="settings_app_description">Туннелирует трафик через инфраструктуру звонков платформы.</string>
     <string name="settings_version">Версия</string>
     <string name="settings_service_protocol">Протокол сервиса</string>
     <string name="settings_user_agent">User agent</string>
     <string name="settings_service_section">Сервис</string>
-    <string name="settings_core_file">Файл ядра</string>
     <string name="settings_needs_min">Требуется %1$s или новее.</string>
 
     <!-- Updates -->
@@ -507,12 +513,6 @@
     <string name="update_core_body">Версия %1$s. Сервис перезапустится, поэтому соединения ненадолго прервутся.</string>
     <string name="update_app_first">Сначала обновите приложение, новому сервису может понадобиться новая версия.</string>
 
-    <plurals name="settings_imported">
-        <item quantity="one">Импортирован %1$d сервис</item>
-        <item quantity="few">Импортировано %1$d сервиса</item>
-        <item quantity="many">Импортировано %1$d сервисов</item>
-        <item quantity="other">Импортировано %1$d сервиса</item>
-    </plurals>
 
     <!-- Core picker and downloads -->
     <string name="core_choose_binary">Выберите бинарник Turnable</string>
@@ -570,6 +570,7 @@
     <string name="vm_updated_to">Обновлено до %1$s</string>
     <string name="vm_update_failed_detail">Обновление не удалось: %1$s</string>
     <string name="vm_no_release">Релиз Turnable не найден</string>
+    <string name="vm_core_missing">Своё ядро не найдено. Выберите его заново.</string>
     <string name="vm_custom_core_in_use">Используется пользовательское ядро. Очистите его, чтобы следовать релизам.</string>
     <string name="vm_default_service_name">Это устройство</string>
     <string name="vm_service_stopped">Сервис остановился</string>
@@ -746,8 +747,6 @@
     <string name="tools_cache_dns">Прогреть кэш DNS</string>
     <string name="tools_cache_dns_done">Кэш DNS прогрет</string>
     <string name="tools_flags_empty">Нет доступных для настройки флагов.</string>
-    <string name="flag_data_path_name">Каталог данных</string>
-    <string name="flag_data_path_desc">Папка для кэша DNS, состояния службы и аккаунтов VK</string>
     <string name="flag_http_proxy_name">HTTP-прокси</string>
     <string name="flag_http_proxy_desc">URL прокси для HTTP(S)-запросов (http, https, socks5, socks5h)</string>
     <string name="flag_http_proxy_insecure_name">Пропускать проверку валидности TLS сертификатов</string>

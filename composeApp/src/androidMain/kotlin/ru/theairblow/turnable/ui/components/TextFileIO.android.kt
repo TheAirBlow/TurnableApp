@@ -28,6 +28,8 @@ private fun android.content.Context.displayName(uri: Uri): String {
 
 @Composable
 actual fun rememberTextFileImporter(
+    title: String,
+    extension: String,
     onLoaded: (fileName: String, content: String) -> Unit,
     onError: (String) -> Unit,
 ): () -> Unit {
@@ -49,11 +51,13 @@ actual fun rememberTextFileImporter(
                 .onFailure { reportError(it.message ?: "Failed to read file") }
         }
     }
-    return { launcher.launch(arrayOf("text/plain", "text/*", "*/*")) }
+    return { launcher.launch(arrayOf("*/*")) }
 }
 
 @Composable
 actual fun rememberTextFileExporter(
+    title: String,
+    mimeType: String,
     onSaved: (fileName: String) -> Unit,
     onError: (String) -> Unit,
 ): (defaultFileName: String, content: String) -> Unit {
@@ -62,14 +66,14 @@ actual fun rememberTextFileExporter(
     val saved by rememberUpdatedState(onSaved)
     val reportError by rememberUpdatedState(onError)
     var pendingContent by remember { mutableStateOf<String?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mimeType)) { uri: Uri? ->
         val content = pendingContent
         pendingContent = null
         if (uri == null || content == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val out = context.contentResolver.openOutputStream(uri) ?: error("Could not write file")
+                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("Could not write file")
                     out.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
                     context.displayName(uri)
                 }

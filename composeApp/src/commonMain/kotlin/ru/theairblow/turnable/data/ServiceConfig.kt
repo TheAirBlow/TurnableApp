@@ -1,5 +1,6 @@
 package ru.theairblow.turnable.data
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -26,8 +27,10 @@ data class ServiceConfig(
     // Local only
     /** Turnable release tag to run, e.g. `v1.2.3`; blank means the latest release. */
     val version: String = "",
-    /** A Turnable binary to run instead of a downloaded release; bypasses the minimum version check. */
-    val customCorePath: String = "",
+    /** Runs the binary the user picked, kept in app storage, instead of a release; bypasses the minimum version check. */
+    val customCore: Boolean = false,
+    /** A core path saved by an older build, copied into app storage on launch. */
+    @SerialName("customCorePath") val legacyCorePath: String = "",
     /** Skips automatic captcha solving, so every connection asks for a manual solve. */
     val forceManualCaptcha: Boolean = false,
     /** Runs the service with debug logging (legacy toggle; superseded by [logLevel]). */

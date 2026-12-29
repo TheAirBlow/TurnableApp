@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** The picked file is copied into app storage, the only place Android lets the app execute from. */
+/** A picked document has no path, so it is copied to the cache first. */
 @Composable
 actual fun rememberCorePicker(serviceId: String, onPicked: (path: String) -> Unit): () -> Unit {
     val context = LocalContext.current
@@ -23,10 +23,8 @@ actual fun rememberCorePicker(serviceId: String, onPicked: (path: String) -> Uni
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val target = withContext(Dispatchers.IO) {
-                File(context.filesDir, "cores/$serviceId/turnable").also { file ->
-                    file.parentFile?.mkdirs()
+                File(context.cacheDir, "picked-core-$serviceId").also { file ->
                     context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }
-                    file.setExecutable(true)
                 }
             }
             picked(target.absolutePath)

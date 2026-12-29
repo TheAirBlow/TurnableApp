@@ -455,17 +455,23 @@
     <string name="settings_auto_connect">Connect on launch</string>
     <string name="settings_auto_connect_hint">Reconnect to the last used service (and start it, if local) when the app opens</string>
     <string name="settings_backup">Backup</string>
-    <string name="settings_backup_hint">Copies your saved services and subscriptions, including keys, to the clipboard as JSON. Keep it private.</string>
-    <string name="settings_copy_backup">Copy backup</string>
-    <string name="settings_restore_clipboard">Restore from clipboard</string>
-    <string name="settings_no_backup">The clipboard does not contain a Turnable backup</string>
-    <string name="settings_nothing_new">Nothing new to import</string>
+    <string name="settings_backup_part_settings">Settings</string>
+    <string name="settings_backup_part_clients">Clients</string>
+    <string name="settings_backup_part_servers">Servers</string>
+    <string name="settings_nothing_to_restore">Nothing in this file to restore</string>
+    <string name="settings_export_backup">Export to file</string>
+    <string name="settings_restore_backup">Restore from file</string>
+    <string name="settings_backup_saved">Backup saved to %1$s</string>
+    <string name="settings_no_backup">This file is not a Turnable backup</string>
+    <string name="settings_restore_confirm_title">Restore backup?</string>
+    <string name="settings_restore_confirm_text">The selected parts are replaced with the ones in the file.</string>
+    <string name="settings_restore_confirm">Restore</string>
+    <string name="settings_restored">Backup restored</string>
     <string name="settings_app_description">Tunnels traffic through platform call infrastructure.</string>
     <string name="settings_version">Version</string>
     <string name="settings_service_protocol">Service protocol</string>
     <string name="settings_user_agent">User agent</string>
     <string name="settings_service_section">Service</string>
-    <string name="settings_core_file">Core file</string>
     <string name="settings_needs_min">Needs %1$s or newer.</string>
 
     <!-- Updates -->
@@ -491,10 +497,6 @@
     <string name="update_core_body">Version %1$s. The service restarts, so connections drop for a moment.</string>
     <string name="update_app_first">Update the app first, the new service may need it.</string>
 
-    <plurals name="settings_imported">
-        <item quantity="one">Imported %1$d service</item>
-        <item quantity="other">Imported %1$d services</item>
-    </plurals>
 
     <!-- Core picker and downloads -->
     <string name="core_choose_binary">Choose a Turnable binary</string>
@@ -552,6 +554,7 @@
     <string name="vm_updated_to">Updated to %1$s</string>
     <string name="vm_update_failed_detail">Update failed: %1$s</string>
     <string name="vm_no_release">No Turnable release found</string>
+    <string name="vm_core_missing">The custom core is missing. Choose it again.</string>
     <string name="vm_custom_core_in_use">A custom core is in use. Clear it to follow releases.</string>
     <string name="vm_default_service_name">This device</string>
     <string name="vm_service_stopped">The service stopped</string>
@@ -726,8 +729,6 @@
     <string name="tools_cache_dns">Warm up the DNS cache</string>
     <string name="tools_cache_dns_done">DNS cache warmed up</string>
     <string name="tools_flags_empty">No configurable runtime flags reported.</string>
-    <string name="flag_data_path_name">Data directory</string>
-    <string name="flag_data_path_desc">Directory for DNS cache, service state and VK accounts</string>
     <string name="flag_http_proxy_name">HTTP proxy</string>
     <string name="flag_http_proxy_desc">Proxy URL for HTTP(S) requests (http, https, socks5, socks5h)</string>
     <string name="flag_http_proxy_insecure_name">Skip TLS certificate verification</string>

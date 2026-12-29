@@ -354,6 +354,8 @@ private fun ProbeCard(vm: AppViewModel) {
     val copy = rememberCopier()
 
     val pickFile = rememberTextFileImporter(
+        title = stringResource(Res.string.tools_probe_pick_file),
+        extension = "txt",
         onLoaded = { name, content ->
             services = content
             loadedFile = name
@@ -362,6 +364,8 @@ private fun ProbeCard(vm: AppViewModel) {
         onError = { localError = it },
     )
     val exportFile = rememberTextFileExporter(
+        title = stringResource(Res.string.tools_probe_export_title),
+        mimeType = "text/plain",
         onSaved = { name ->
             scope.launch { vm.notify(getString(Res.string.tools_probe_exported, name)) }
         },

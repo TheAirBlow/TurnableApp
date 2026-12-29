@@ -37,7 +37,7 @@ private val versionOrder = Comparator<String> { a, b -> compareVersions(b, a) }
 
 /**
  * Runs Turnable service processes from [baseDir]:
- * `bin/` downloaded releases, `sockets/` unix sockets, `services/<id>/` config, persisted state and output log.
+ * `bin/` downloaded releases, `cores/<id>/` custom cores, `sockets/` unix sockets, `services/<id>/` config, persisted state and output log.
  *
  * @param assetName release asset for this OS/arch, e.g. `turnable-android-arm64`
  */
@@ -73,19 +73,69 @@ open class JvmLocalServiceHost(private val baseDir: File, private val assetName:
         return File(System.getProperty("java.io.tmpdir"), "turnable-$owner-$id.sock").absolutePath
     }
 
-    private fun serviceDir(id: String) = File(baseDir, "services/$id")
+    private fun coreFile(id: String) = File(baseDir, "cores/${serviceDir(id).name}/turnable")
+
+    override fun hasCore(id: String): Boolean = coreFile(id).isFile
+
+    override suspend fun installCore(id: String, source: String) = withContext(Dispatchers.IO) {
+        val target = coreFile(id)
+        val picked = File(source)
+        if (!picked.isFile) throw IOException("Core not found: $source")
+        if (picked.canonicalFile == target.canonicalFile) return@withContext
+        target.parentFile?.mkdirs()
+        // Renamed into place, so a running core is never written over
+        val tmp = File(target.parentFile, "turnable.part")
+        picked.copyTo(tmp, overwrite = true)
+        if (!tmp.setExecutable(true) || !tmp.renameTo(target)) {
+            tmp.delete()
+            throw IOException("Could not install the custom core")
+        }
+    }
+
+    private fun serviceDir(id: String): File {
+        // IDs can come from a backup file
+        require(id.isNotBlank() && id != "." && id != ".." && '/' !in id && '\\' !in id) { "Invalid service ID: $id" }
+        return File(baseDir, "services/$id")
+    }
+
+    private fun dataDir(id: String) = File(serviceDir(id), "data")
+
+    override suspend fun exportData(id: String): Map<String, String> = withContext(Dispatchers.IO) {
+        val data = dataDir(id)
+        data.walkTopDown().filter { it.isFile && it.extension == "json" }
+            .associate { it.relativeTo(data).invariantSeparatorsPath to it.readText() }
+    }
+
+    override suspend fun importData(id: String, files: Map<String, String>) = withContext(Dispatchers.IO) {
+        val data = dataDir(id)
+        val staged = File(serviceDir(id), "data.restore").apply { deleteRecursively() }
+        // An existing state directory keeps migrateLegacyState from bringing old state back
+        File(staged, "service").mkdirs()
+        val root = staged.canonicalFile
+        files.forEach { (path, content) ->
+            val file = File(staged, path).canonicalFile
+            require(file.startsWith(root)) { "Invalid path in backup: $path" }
+            file.parentFile?.mkdirs()
+            file.writeText(content)
+            // These hold keys and account sessions
+            file.setReadable(false, false)
+            file.setReadable(true, true)
+        }
+        if (!data.deleteRecursively() && data.exists()) throw IOException("Could not replace $data")
+        if (!staged.renameTo(data)) throw IOException("Could not replace $data")
+    }
     private fun outputFile(id: String) = File(serviceDir(id), "output.log")
 
-    override suspend fun start(id: String, version: String, env: Map<String, String>, customBinary: String, logLevel: String) = withContext(Dispatchers.IO) {
+    override suspend fun start(id: String, version: String, env: Map<String, String>, customCore: Boolean, logLevel: String) = withContext(Dispatchers.IO) {
         stop(id)
-        val binary = if (customBinary.isBlank()) ensureBinary(version) else File(customBinary).also {
-            if (!it.isFile) throw IOException("Custom core not found: $customBinary")
-            if (!it.canExecute() && !it.setExecutable(true)) throw IOException("Custom core is not executable: $customBinary")
+        val binary = if (!customCore) ensureBinary(version) else coreFile(id).also {
+            if (!it.isFile) throw IOException("Custom core not found")
+            if (!it.canExecute() && !it.setExecutable(true)) throw IOException("Custom core is not executable")
         }
         val socket = File(socketPath(id)).also { it.parentFile?.mkdirs(); it.delete() } // drop a stale socket
         val dir = serviceDir(id).also { it.mkdirs() }
         val config = File(dir, "service.json")
-        val data = File(dir, "data").also { it.mkdirs() }
+        val data = dataDir(id).also { it.mkdirs() }
         migrateLegacyState(id, data)
         config.writeText(json.encodeToString(ServiceJson.serializer(), ServiceJson(socket.absolutePath, persist = true)))
 
@@ -147,7 +197,7 @@ open class JvmLocalServiceHost(private val baseDir: File, private val assetName:
     override suspend fun stop(id: String) = withContext(Dispatchers.IO) {
         val process = processes.remove(id) ?: return@withContext
         process.destroy()
-        if (!process.waitFor(3, TimeUnit.SECONDS)) process.destroyForcibly()
+        if (!process.waitFor(3, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
         publishRunning()
     }
 

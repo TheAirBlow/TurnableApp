@@ -51,15 +51,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import org.jetbrains.compose.resources.getPluralString
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import ru.theairblow.turnable.data.AppPreferencesData
 import ru.theairblow.turnable.data.DEFAULT_SERVICE_ID
+import ru.theairblow.turnable.data.Backup
+import ru.theairblow.turnable.data.BackupPart
+import ru.theairblow.turnable.data.decodeBackup
 import ru.theairblow.turnable.proto.FlagInfo
 import ru.theairblow.turnable.service.isSupportedCore
 import ru.theairblow.turnable.data.ServiceConfig
@@ -70,20 +71,20 @@ import ru.theairblow.turnable.service.IS_DEV_BUILD
 import ru.theairblow.turnable.service.MIN_CORE_VERSION
 import ru.theairblow.turnable.service.SERVICE_PROTOCOL_VERSION
 import ru.theairblow.turnable.ui.components.AppUpdateActions
+import ru.theairblow.turnable.ui.components.ConfirmDialog
+import ru.theairblow.turnable.ui.components.rememberTextFileExporter
+import ru.theairblow.turnable.ui.components.rememberTextFileImporter
 import ru.theairblow.turnable.ui.components.CustomCoreButtons
 import ru.theairblow.turnable.ui.components.DownloadBar
 import ru.theairblow.turnable.ui.components.DropdownField
 import ru.theairblow.turnable.ui.components.ErrorBanner
 import ru.theairblow.turnable.ui.components.InfoRow
-import ru.theairblow.turnable.ui.components.LocalNotifier
 import ru.theairblow.turnable.ui.components.PaneTopBar
 import ru.theairblow.turnable.ui.components.SectionCard
 import ru.theairblow.turnable.ui.components.StatusBadge
 import ru.theairblow.turnable.ui.components.SwitchRow
 import ru.theairblow.turnable.ui.components.TextInput
 import ru.theairblow.turnable.ui.components.WarningText
-import ru.theairblow.turnable.ui.components.rememberClipboardReader
-import ru.theairblow.turnable.ui.components.rememberCopier
 import ru.theairblow.turnable.ui.util.asTag
 import ru.theairblow.turnable.ui.util.formatAgo
 import ru.theairblow.turnable.viewmodel.AppViewModel
@@ -98,13 +99,9 @@ private val HIDDEN_FLAGS = setOf(
     "non_interactive",
     "quit_after_auth",
     VK_MANAGED_MODE_FLAG,
+    // The app gives each local service its own data directory
+    "data_path",
 )
-
-/** Backup format; older backups were a bare list of services, which is still accepted. */
-@Serializable
-private data class Backup(val services: List<ServiceConfig> = emptyList())
-
-private val backupJson = Json { ignoreUnknownKeys = true }
 
 /** Width from which settings split into two columns. */
 private val TWO_COLUMNS_FROM = 760.dp
@@ -134,7 +131,7 @@ fun SettingsScreen(vm: AppViewModel) {
         if (connected) {
             FlagsCard(vm, flags)
         }
-        BackupCard(vm, prefs)
+        BackupCard(vm)
         AboutCard()
     }
 
@@ -208,7 +205,7 @@ private fun LocalServiceCard(vm: AppViewModel, svc: ServiceConfig) {
     val connection by vm.connection.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val download by vm.coreDownload.collectAsStateWithLifecycle()
-    val customCore = svc.customCorePath.isNotBlank()
+    val customCore = svc.customCore
     val coreVersion = rememberCoreVersion(vm, svc)
     SectionCard(
         title = stringResource(Res.string.settings_service_section), icon = Icons.Default.Hub,
@@ -217,10 +214,9 @@ private fun LocalServiceCard(vm: AppViewModel, svc: ServiceConfig) {
         val reported by vm.serviceVersion.collectAsStateWithLifecycle()
         InfoRow(
             stringResource(Res.string.settings_version),
-            reported ?: coreVersion.takeIf { !customCore } ?: stringResource(Res.string.tools_unknown),
+            reported ?: if (customCore) stringResource(Res.string.service_custom_core) else coreVersion,
         )
-        if (customCore) InfoRow(stringResource(Res.string.settings_core_file), svc.customCorePath.substringAfterLast('/'), mono = true)
-        else if (reported == null && !isSupportedCore(coreVersion)) WarningText(stringResource(Res.string.settings_needs_min, MIN_CORE_VERSION))
+        if (!customCore && reported == null && !isSupportedCore(coreVersion)) WarningText(stringResource(Res.string.settings_needs_min, MIN_CORE_VERSION))
         download?.let { DownloadBar(it, stringResource(Res.string.download_version, it.version)) }
         (connection as? ConnectionState.Failed)?.let { ErrorBanner(it.message) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -228,7 +224,11 @@ private fun LocalServiceCard(vm: AppViewModel, svc: ServiceConfig) {
                 Icon(Icons.Default.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                 Text(stringResource(Res.string.action_restart))
             }
-            CustomCoreButtons(svc.id, svc.customCorePath) { path -> scope.launch { vm.saveService(svc.copy(customCorePath = path)) } }
+            CustomCoreButtons(
+                svc.id, customCore, missing = customCore && !vm.hasCustomCore(svc.id),
+                onPick = { path -> scope.launch { vm.saveService(svc.copy(customCore = true), path) } },
+                onClear = { scope.launch { vm.saveService(svc.copy(customCore = false)) } },
+            )
         }
     }
 }
@@ -237,7 +237,6 @@ private fun LocalServiceCard(vm: AppViewModel, svc: ServiceConfig) {
 
 @Composable
 private fun flagLabel(flag: FlagInfo): String = when (flag.key) {
-    "data_path" -> stringResource(Res.string.flag_data_path_name)
     "http_proxy" -> stringResource(Res.string.flag_http_proxy_name)
     "http_proxy_insecure" -> stringResource(Res.string.flag_http_proxy_insecure_name)
     "link_mtu" -> stringResource(Res.string.flag_link_mtu_name)
@@ -247,7 +246,6 @@ private fun flagLabel(flag: FlagInfo): String = when (flag.key) {
 
 @Composable
 private fun flagDescription(flag: FlagInfo): String? = when (flag.key) {
-    "data_path" -> stringResource(Res.string.flag_data_path_desc)
     "http_proxy" -> stringResource(Res.string.flag_http_proxy_desc)
     "http_proxy_insecure" -> null
     "link_mtu" -> stringResource(Res.string.flag_link_mtu_desc)
@@ -268,7 +266,7 @@ internal fun logLevelLabel(level: String): String = when (level) {
 private fun FlagsCard(vm: AppViewModel, flags: List<FlagInfo>) {
     val scope = rememberCoroutineScope()
     val visible = remember(flags) {
-        flags.filterNot { it.key in HIDDEN_FLAGS || (it.key == "data_path" && it.locked) }
+        flags.filterNot { it.key in HIDDEN_FLAGS }
     }
     var drafts by remember(flags) { mutableStateOf(flags.associate { it.key to it.value }) }
     var saving by remember { mutableStateOf(false) }
@@ -447,7 +445,7 @@ private fun UpdatesCard(vm: AppViewModel, prefs: AppPreferencesData) {
                 val download by vm.coreDownload.collectAsStateWithLifecycle()
                 UpdateRow(
                     Icons.Default.Hub, stringResource(Res.string.update_core_name), coreVersion, coreUpdate?.version,
-                    subtitle = if (coreService.customCorePath.isNotBlank() && reportedCore == null) stringResource(Res.string.service_custom_core) else null,
+                    subtitle = if (coreService.customCore && reportedCore == null) stringResource(Res.string.service_custom_core) else null,
                     hint = if (appUpdate != null && coreUpdate != null) stringResource(Res.string.update_app_first) else null,
                     busy = if (updating) ({
                         DownloadBar(
@@ -502,52 +500,78 @@ private fun UpdateRow(
 }
 
 @Composable
-private fun BackupCard(vm: AppViewModel, prefs: AppPreferencesData) {
-    val copy = rememberCopier()
-    val readClipboard = rememberClipboardReader()
-    val notify = LocalNotifier.current
+private fun BackupCard(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
-    val backupLabel = stringResource(Res.string.settings_backup)
+    val starting by vm.localStarting.collectAsStateWithLifecycle()
+    var pending by remember { mutableStateOf<Backup?>(null) }
+    var parts by remember { mutableStateOf(BackupPart.entries.toSet()) }
+    val exportFile = rememberTextFileExporter(
+        title = stringResource(Res.string.settings_export_backup),
+        mimeType = "application/json",
+        onSaved = { name -> scope.launch { vm.notify(getString(Res.string.settings_backup_saved, name)) } },
+        onError = vm::notify,
+    )
+    val importFile = rememberTextFileImporter(
+        title = stringResource(Res.string.settings_restore_backup),
+        extension = "json",
+        onLoaded = { _, content ->
+            pending = decodeBackup(content)
+            if (pending == null) scope.launch { vm.notify(getString(Res.string.settings_no_backup)) }
+        },
+        onError = vm::notify,
+    )
     SectionCard(title = stringResource(Res.string.settings_backup), icon = Icons.Default.Backup) {
-        Text(
-            stringResource(Res.string.settings_backup_hint),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        BackupPart.entries.forEach { part ->
+            SwitchRow(
+                title = stringResource(
+                    when (part) {
+                        BackupPart.SETTINGS -> Res.string.settings_backup_part_settings
+                        BackupPart.CLIENTS -> Res.string.settings_backup_part_clients
+                        BackupPart.SERVERS -> Res.string.settings_backup_part_servers
+                    },
+                ),
+                checked = part in parts,
+                onCheckedChange = { on -> parts = if (on) parts + part else parts - part },
+            )
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(
                 onClick = {
-                    copy(
-                        backupJson.encodeToString(Backup.serializer(), Backup(prefs.services)),
-                        backupLabel,
-                    )
+                    scope.launch {
+                        runCatching { vm.createBackup(parts) }
+                            .onSuccess { exportFile("turnable-backup.json", it) }
+                            .onFailure { vm.notify(it.message.orEmpty()) }
+                    }
                 },
-                enabled = prefs.services.isNotEmpty(),
+                enabled = parts.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Default.Backup, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                Text(stringResource(Res.string.settings_copy_backup))
+                Text(stringResource(Res.string.settings_export_backup))
             }
-            OutlinedButton(
-                onClick = {
-                    val text = readClipboard().trim()
-                    val backup = runCatching { backupJson.decodeFromString(Backup.serializer(), text) }
-                        .recoverCatching { Backup(backupJson.decodeFromString<List<ServiceConfig>>(text)) }
-                        .getOrNull()
-                    if (backup == null) scope.launch { notify(getString(Res.string.settings_no_backup)) }
-                    else scope.launch {
-                        val added = vm.importServices(backup.services)
-                        notify(
-                            if (added == 0) getString(Res.string.settings_nothing_new)
-                            else getPluralString(Res.plurals.settings_imported, added, added),
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            OutlinedButton(onClick = importFile, enabled = parts.isNotEmpty() && starting.isEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Restore, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                Text(stringResource(Res.string.settings_restore_clipboard))
+                Text(stringResource(Res.string.settings_restore_backup))
             }
         }
+    }
+    pending?.let { backup ->
+        ConfirmDialog(
+            title = stringResource(Res.string.settings_restore_confirm_title),
+            text = stringResource(Res.string.settings_restore_confirm_text),
+            confirmLabel = stringResource(Res.string.settings_restore_confirm),
+            onConfirm = {
+                // The view model's scope outlives this card, which the restore can recompose away
+                vm.viewModelScope.launch {
+                    runCatching { vm.restoreBackup(backup, parts) }
+                        .onSuccess {
+                            vm.notify(getString(if (it) Res.string.settings_restored else Res.string.settings_nothing_to_restore))
+                        }
+                        .onFailure { vm.notify(it.message.orEmpty()) }
+                }
+            },
+            onDismiss = { pending = null },
+        )
     }
 }
 

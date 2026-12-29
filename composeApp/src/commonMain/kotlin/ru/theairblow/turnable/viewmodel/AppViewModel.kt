@@ -23,6 +23,10 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.getString
 import ru.theairblow.turnable.data.AppPreferences
 import ru.theairblow.turnable.data.AppPreferencesData
+import ru.theairblow.turnable.data.Backup
+import ru.theairblow.turnable.data.BackupPart
+import ru.theairblow.turnable.data.encodeBackup
+import ru.theairblow.turnable.data.mergeServiceData
 import ru.theairblow.turnable.data.DEFAULT_SERVICE_ID
 import ru.theairblow.turnable.data.ServiceConfig
 import ru.theairblow.turnable.data.ServiceType
@@ -235,15 +239,11 @@ class AppViewModel(
     init {
         viewModelScope.launch {
             ensureDefaultService()
+            migrateCustomCores()
             val p = prefs.data.first()
             // Check right away, but don't hold up the connection while the network is busy
             if (p.autoUpdate || p.autoUpdateApp) viewModelScope.launch { checkForUpdates(ignoreInterval = true) }
-            // Simple mode only ever uses the on-device service, so it always comes up with the app
-            val target = if (p.advancedMode) p.services.firstOrNull { it.id == p.selectedServiceId }?.takeIf { p.autoConnect }
-            else p.services.firstOrNull { it.id == DEFAULT_SERVICE_ID }
-            if (target == null) return@launch
-            if (target.type == ServiceType.LOCAL && target.id !in localHost.running.value) startLocalService(target.id)
-            else connect(target.id)
+            connectOnLaunch(p)
         }
         viewModelScope.launch {
             while (true) {
@@ -277,13 +277,36 @@ class AppViewModel(
     /** First launch: create the on-device service that simple mode runs. */
     private suspend fun ensureDefaultService() {
         val defaultName = getString(Res.string.vm_default_service_name)
+        prefs.update { it.withDefaultService(defaultName) }
+    }
+
+    private fun AppPreferencesData.withDefaultService(name: String) =
+        if (services.isNotEmpty()) this
+        else copy(
+            services = listOf(ServiceConfig(DEFAULT_SERVICE_ID, name, ServiceType.LOCAL)),
+            selectedServiceId = DEFAULT_SERVICE_ID,
+        )
+
+    private suspend fun migrateCustomCores() {
+        val legacy = prefs.data.first().services.filter { it.legacyCorePath.isNotBlank() }
+        if (legacy.isEmpty()) return
+        // A core that is gone leaves the flag set, so the user is told to pick it again
+        legacy.forEach { runCatching { localHost.installCore(it.id, it.legacyCorePath) } }
         prefs.update { d ->
-            if (d.services.isNotEmpty()) d
-            else d.copy(
-                services = listOf(ServiceConfig(DEFAULT_SERVICE_ID, defaultName, ServiceType.LOCAL)),
-                selectedServiceId = DEFAULT_SERVICE_ID,
-            )
+            d.copy(services = d.services.map {
+                if (it.legacyCorePath.isBlank()) it else it.copy(customCore = true, legacyCorePath = "")
+            })
         }
+        prefsData.first { d -> d.services.isNotEmpty() && d.services.none { it.legacyCorePath.isNotBlank() } }
+    }
+
+    private fun connectOnLaunch(p: AppPreferencesData) {
+        // Simple mode only ever uses the on-device service, so it always comes up with the app
+        val target = if (p.advancedMode) p.services.firstOrNull { it.id == p.selectedServiceId }?.takeIf { p.autoConnect }
+        else p.services.firstOrNull { it.id == DEFAULT_SERVICE_ID }
+        if (target == null) return
+        if (target.type == ServiceType.LOCAL && target.id !in localHost.running.value) startLocalService(target.id)
+        else connect(target.id)
     }
 
     fun notify(message: String) {
@@ -944,7 +967,8 @@ class AppViewModel(
         viewModelScope.launch {
             _localStarting.update { it + serviceId }
             try {
-                localHost.start(svc.id, if (svc.customCorePath.isBlank()) resolveVersion(svc) else "", env(), svc.customCorePath, svc.effectiveLogLevel)
+                if (svc.customCore) check(localHost.hasCore(svc.id)) { getString(Res.string.vm_core_missing) }
+                localHost.start(svc.id, if (svc.customCore) "" else resolveVersion(svc), env(), svc.customCore, svc.effectiveLogLevel)
                 if (prefsData.value.selectedServiceId == serviceId) connect(serviceId)
             } catch (e: CancellationException) {
                 throw e
@@ -1005,7 +1029,7 @@ class AppViewModel(
         _appUpdate.value = app
         val versions = if (manual || p.autoUpdate) localHost.fetchAvailableVersions() else emptyList()
         val latest = versions.firstOrNull() ?: return@runCatching UpdateCheck(_update.value, app)
-        val found = p.services.filter { it.type == ServiceType.LOCAL && it.customCorePath.isBlank() }.firstNotNullOfOrNull { svc ->
+        val found = p.services.filter { it.type == ServiceType.LOCAL && !it.customCore }.firstNotNullOfOrNull { svc ->
             val current = svc.version.ifBlank { localHost.installedVersions().firstOrNull() ?: DEFAULT_CORE_VERSION }
             CoreUpdate(svc.id, svc.name, latest).takeIf { compareVersions(latest, current) > 0 }
         }?.takeIf { it.version != dismissed }
@@ -1089,7 +1113,7 @@ class AppViewModel(
         val latest = localHost.fetchAvailableVersions().firstOrNull()
             ?: error(getString(Res.string.vm_no_release))
         val svc = prefsData.value.services.first { it.id == serviceId }
-        check(svc.customCorePath.isBlank()) { getString(Res.string.vm_custom_core_in_use) }
+        check(!svc.customCore) { getString(Res.string.vm_custom_core_in_use) }
         if (svc.version != latest) {
             localHost.install(latest)
             prefs.update { d -> d.copy(services = d.services.map { if (it.id == serviceId) it.copy(version = latest) else it }) }
@@ -1121,7 +1145,14 @@ class AppViewModel(
 
     // ─── Saved services ───────────────────────────────────────────────────────
 
-    suspend fun saveService(cfg: ServiceConfig) {
+    fun hasCustomCore(serviceId: String): Boolean = localHost.hasCore(serviceId)
+
+    /** Saves [cfg]; a [coreSource] file is first installed as its custom core. */
+    suspend fun saveService(cfg: ServiceConfig, coreSource: String? = null) {
+        if (coreSource != null) {
+            runCatching { localHost.installCore(cfg.id, coreSource) }
+                .onFailure { notify(it.message.orEmpty()); return }
+        }
         val previous = prefsData.value.services.firstOrNull { it.id == cfg.id }
         val existed = previous != null
         prefs.update { d ->
@@ -1129,7 +1160,7 @@ class AppViewModel(
             else d.copy(services = d.services + cfg, selectedServiceId = d.selectedServiceId.ifEmpty { cfg.id })
         }
         // Log level is a runtime flag now, so changing only that must not bounce a running service
-        val connectionChanged = previous == null ||
+        val connectionChanged = previous == null || coreSource != null ||
             cfg.copy(verbose = previous.verbose, logLevel = previous.logLevel) != previous
         val logLevelChanged = previous != null && cfg.effectiveLogLevel != previous.effectiveLogLevel
         if (existed && logLevelChanged && !connectionChanged && _connection.value.activeServiceId == cfg.id) {
@@ -1159,16 +1190,40 @@ class AppViewModel(
         }
     }
 
-    /** Adds services from a backup, skipping ones that already exist. Returns how many were added. */
-    suspend fun importServices(services: List<ServiceConfig>): Int {
-        var added = 0
-        prefs.update { d ->
-            val known = d.services.map { it.id }.toSet()
-            val fresh = services.filter { it.id !in known }
-            added = fresh.size
-            d.copy(services = d.services + fresh)
+    /** The text of a backup file holding [parts] of the app's settings and local service data. */
+    suspend fun createBackup(parts: Set<BackupPart>): String {
+        val preferences = prefs.data.first()
+        val data = preferences.services.filter { it.type == ServiceType.LOCAL }
+            .associate { it.id to localHost.exportData(it.id) }
+        return encodeBackup(parts, preferences, data)
+    }
+
+    /**
+     * Replaces [parts] with what [backup] holds for them, then connects as on launch.
+     * Returns false when nothing in the file applies.
+     */
+    suspend fun restoreBackup(backup: Backup, parts: Set<BackupPart>): Boolean {
+        val chosen = parts intersect backup.parts
+        val settings = backup.preferences?.takeIf { BackupPart.SETTINGS in chosen }
+        val defaultName = getString(Res.string.vm_default_service_name)
+        val restored = settings?.withDefaultService(defaultName) ?: prefs.data.first()
+        // Without settings, only data of services this device already has can be placed
+        val targets = restored.services.filter { it.type == ServiceType.LOCAL && it.id in backup.data }
+        if (settings == null && (chosen.isEmpty() || targets.isEmpty())) return false
+        disconnect()
+        prefsData.value.services.filter { it.type == ServiceType.LOCAL }.forEach { localHost.stop(it.id) }
+        restoreArmed = false
+        targets.forEach { svc ->
+            val incoming = backup.data.getValue(svc.id).mapValues { it.value.toString() }
+            localHost.importData(svc.id, mergeServiceData(localHost.exportData(svc.id), incoming, chosen))
         }
-        return added
+        if (settings != null) prefs.update { restored }
+        // Starting a service reads prefsData, which trails the store
+        prefsData.first { it.services == restored.services && it.selectedServiceId == restored.selectedServiceId }
+        connectOnLaunch(restored)
+        restored.services.filter { it.customCore && !localHost.hasCore(it.id) }
+            .forEach { notify("${it.name}: ${getString(Res.string.vm_core_missing)}") }
+        return true
     }
 
     fun updateThemeMode(mode: ThemeMode) {

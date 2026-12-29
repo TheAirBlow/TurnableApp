@@ -81,7 +81,7 @@ import ru.theairblow.turnable.ui.components.ListCard
 import ru.theairblow.turnable.ui.components.PaneTopBar
 import ru.theairblow.turnable.ui.components.SectionCard
 import ru.theairblow.turnable.ui.components.StatusBadge
-import ru.theairblow.turnable.ui.components.CustomCoreRow
+import ru.theairblow.turnable.ui.components.CustomCoreButtons
 import ru.theairblow.turnable.ui.components.SwitchRow
 import ru.theairblow.turnable.proto.isClient
 import ru.theairblow.turnable.service.MIN_CORE_VERSION
@@ -185,12 +185,12 @@ fun ServicesScreen(vm: AppViewModel) {
         },
     ) { p ->
         when (p) {
-            ServicePane.Add -> ServiceForm(vm, existing = null, onClose = { pane = null }) { cfg ->
-                scope.launch { vm.saveService(cfg); pane = ServicePane.Detail(cfg.id) }
+            ServicePane.Add -> ServiceForm(vm, existing = null, onClose = { pane = null }) { cfg, core ->
+                scope.launch { vm.saveService(cfg, core); pane = ServicePane.Detail(cfg.id) }
             }
             is ServicePane.Edit -> prefs.services.firstOrNull { it.id == p.id }?.let { svc ->
-                ServiceForm(vm, existing = svc, onClose = { pane = ServicePane.Detail(p.id) }) { cfg ->
-                    scope.launch { vm.saveService(cfg); pane = ServicePane.Detail(cfg.id) }
+                ServiceForm(vm, existing = svc, onClose = { pane = ServicePane.Detail(p.id) }) { cfg, core ->
+                    scope.launch { vm.saveService(cfg, core); pane = ServicePane.Detail(cfg.id) }
                 }
             }
             is ServicePane.Detail -> prefs.services.firstOrNull { it.id == p.id }?.let { svc ->
@@ -386,7 +386,7 @@ private fun ServiceDetail(
                     val reported by vm.serviceVersion.collectAsStateWithLifecycle()
                     InfoRow(
                         stringResource(Res.string.service_version),
-                        reported ?: coreVersion.takeIf { svc.customCorePath.isBlank() } ?: stringResource(Res.string.tools_unknown),
+                        reported ?: coreVersion.takeIf { !svc.customCore } ?: stringResource(Res.string.tools_unknown),
                     )
                     InfoRow(stringResource(Res.string.service_socket), vm.localSocketPath(svc.id), mono = true, copyable = true)
                 } else {
@@ -488,7 +488,7 @@ private const val ML_KEM_768_PUBLIC_KEY_SIZE = 1184
 private const val ML_KEM_SEED_SIZE = 64
 
 @Composable
-private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () -> Unit, onSave: (ServiceConfig) -> Unit) {
+private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () -> Unit, onSave: (ServiceConfig, coreSource: String?) -> Unit) {
     var type by remember { mutableStateOf(existing?.type ?: ServiceType.LOCAL) }
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var host by remember { mutableStateOf(existing?.host ?: "") }
@@ -497,7 +497,8 @@ private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () 
     var privKey by remember { mutableStateOf(existing?.clientPrivKeyB64 ?: "") }
     var serverKey by remember { mutableStateOf(existing?.serverPubKeyB64 ?: "") }
     var version by remember { mutableStateOf(existing?.version ?: "") }
-    var customCore by remember { mutableStateOf(existing?.customCorePath ?: "") }
+    var customCore by remember { mutableStateOf(existing?.customCore ?: false) }
+    var pickedCore by remember { mutableStateOf<String?>(null) }
     var versions by remember { mutableStateOf<List<String>>(emptyList()) }
     var versionsError by remember { mutableStateOf<String?>(null) }
     var loadingVersions by remember { mutableStateOf(false) }
@@ -538,14 +539,15 @@ private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () 
                         when (type) {
                             ServiceType.LOCAL -> ServiceConfig(
                                 id, name.trim(), ServiceType.LOCAL,
-                                version = version.trim(), customCorePath = customCore,
+                                version = version.trim(), customCore = customCore,
                                 verbose = existing?.verbose ?: false, logLevel = existing?.logLevel ?: "",
                             )
                             ServiceType.REMOTE -> ServiceConfig(
                                 id, name.trim(), ServiceType.REMOTE, host = host.trim(), port = portValue ?: 0,
                                 clientPubKeyB64 = pubKey.trim(), clientPrivKeyB64 = privKey.trim(), serverPubKeyB64 = serverKey.trim(),
                             )
-                        }
+                        },
+                        pickedCore.takeIf { type == ServiceType.LOCAL },
                     )
                 }) { Text(stringResource(Res.string.action_save)) }
             }
@@ -601,8 +603,13 @@ private fun ServiceForm(vm: AppViewModel, existing: ServiceConfig?, onClose: () 
                     stringResource(Res.string.service_min_version_hint, MIN_CORE_VERSION),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (customCore.isNotBlank()) InfoRow(stringResource(Res.string.service_core_file), customCore, mono = true)
-                CustomCoreRow(existing?.id ?: "new", customCore, { customCore = it })
+                pickedCore?.let { InfoRow(stringResource(Res.string.service_core_file), it.substringAfterLast('/'), mono = true) }
+                CustomCoreButtons(
+                    existing?.id ?: "new", customCore,
+                    missing = customCore && pickedCore == null && existing != null && !vm.hasCustomCore(existing.id),
+                    onPick = { customCore = true; pickedCore = it },
+                    onClear = { customCore = false; pickedCore = null },
+                )
             } else {
                 FormSection(stringResource(Res.string.service_address_section))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -7,27 +7,26 @@ import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jetbrains.compose.resources.stringResource
-import turnable.composeapp.generated.resources.*
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 
 @Composable
 actual fun rememberTextFileImporter(
+    title: String,
+    extension: String,
     onLoaded: (fileName: String, content: String) -> Unit,
     onError: (String) -> Unit,
 ): () -> Unit {
     val scope = rememberCoroutineScope()
     val loaded by rememberUpdatedState(onLoaded)
     val error by rememberUpdatedState(onError)
-    val title = stringResource(Res.string.tools_probe_pick_file)
     return {
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val dialog = FileDialog(null as Frame?, title, FileDialog.LOAD).apply {
-                        setFilenameFilter { _, name -> name.endsWith(".txt", ignoreCase = true) || '.' !in name }
+                        setFilenameFilter { _, name -> name.endsWith(".$extension", ignoreCase = true) || '.' !in name }
                         isVisible = true
                     }
                     val fileName = dialog.file ?: return@withContext null
@@ -42,13 +41,14 @@ actual fun rememberTextFileImporter(
 
 @Composable
 actual fun rememberTextFileExporter(
+    title: String,
+    mimeType: String,
     onSaved: (fileName: String) -> Unit,
     onError: (String) -> Unit,
 ): (defaultFileName: String, content: String) -> Unit {
     val scope = rememberCoroutineScope()
     val saved by rememberUpdatedState(onSaved)
     val error by rememberUpdatedState(onError)
-    val title = stringResource(Res.string.tools_probe_export_title)
     return { defaultFileName, content ->
         scope.launch {
             runCatching {
